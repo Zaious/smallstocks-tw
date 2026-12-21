@@ -450,7 +450,7 @@ async function siteImages() {
 }
 
 // The social preview (GitHub repository setting, and the website's og:image): the name, large,
-// with "Unofficial" beside it, over the index-only capture, so no company name travels with it.
+// with "Independent" beside it (the word the repository description uses), over the index-only capture, so no company name travels with it.
 async function socialImage() {
   const meta = JSON.parse(await readFile(path.join(out, "meta.json"), "utf8"));
   check(meta);
@@ -475,7 +475,7 @@ body{position:relative;background:linear-gradient(160deg,#eef0f4,#e1e4ea);font-f
 .app{position:absolute;right:24px;display:block}
 .demo{position:absolute;right:24px;height:${label}px;line-height:${label}px;font-size:18px;font-weight:600;color:#2b2f36}
 </style>
-<div class="name"><img src="${await data(path.join(root, "site", "media", "icon.png"))}" alt=""><h1>SmallStocks<br>TW</h1><p>Unofficial</p></div>
+<div class="name"><img src="${await data(path.join(root, "site", "media", "icon.png"))}" alt=""><h1>SmallStocks<br>TW</h1><p>Independent</p></div>
 <img class="app" src="${await data(path.join(out, "main.png"))}" style="top:${top}px;width:${mw}px;height:${mh}px">
 <img class="app" src="${await data(path.join(out, "notify.png"))}" style="top:${top + mh + gap}px;width:${nw}px;height:${nh}px;border-radius:${8 * k}px">
 <div class="demo" style="top:${top + mh + gap + nh + 8}px">合成示範行情</div>`;
