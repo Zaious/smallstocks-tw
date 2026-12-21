@@ -62,7 +62,7 @@ try {
     ).result.serverInfo.name,
     "smallstocks-tw",
   );
-  assert.equal((await rpc("tools/list")).result.tools.length, 9);
+  assert.equal((await rpc("tools/list")).result.tools.length, 10);
   await tool("set_settings", { refreshSeconds: 5, appearance: "gray" });
   let state = await tool("upsert_rule", {
     symbol: "2330",

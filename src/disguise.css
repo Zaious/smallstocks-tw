@@ -409,6 +409,7 @@ body[data-skin="native"] #content {
 .console-field.change {
   width: 11ch;
   text-align: right;
+  font: inherit; /* the small view's .change is 11px and would sit higher than its row */
 }
 .console-field.state {
   width: 9ch;

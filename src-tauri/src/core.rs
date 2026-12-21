@@ -32,6 +32,28 @@ pub fn is_us(code: &str) -> bool {
         .first()
         .is_some_and(|b| b.is_ascii_uppercase())
 }
+/// The two index codes the app watches: TAIEX and the TPEx index.
+pub fn is_index(code: &str) -> bool {
+    matches!(code, "t00" | "o00")
+}
+/// How an alert names its symbol: code and name for a stock; an index by its name alone, because
+/// t00 and o00 are source codes nobody trades by.
+fn label(q: &Quote) -> String {
+    if is_index(&q.symbol) && !q.name.is_empty() {
+        q.name.clone()
+    } else {
+        format!("{} {}", q.symbol, q.name)
+    }
+}
+/// A value as an alert writes it: percents with two decimals and their sign, prices without the
+/// zeros the list does not show either (998, 59.45), so a one-line notice keeps its threshold.
+fn amount(value: f64, percent: bool) -> String {
+    let text = format!("{value:.2}");
+    if percent {
+        return text + "%";
+    }
+    text.trim_end_matches('0').trim_end_matches('.').into()
+}
 /// The watchlist keeps Taiwan first and US after, each in the user's own order,
 /// so prices in 元 and 美元 never interleave and the UI can draw one divider.
 pub fn grouped(codes: Vec<String>) -> Vec<String> {
@@ -515,6 +537,9 @@ impl Core {
         json!({"watchlist":self.saved.watchlist,"settings":self.saved.settings,"privacyShortcutError":self.privacy_shortcut_error,"rules":self.saved.rules,"events":self.saved.events,"quotes":self.quotes,"demo":self.demo,"error":self.error,"lastFetch":self.last_fetch,"nextPoll":self.next_poll,"marketOpen":self.market_open(now()),"marketClosedReason":self.closed_reason(now()),"usMarketOpen":self.us_open(now()),"usSession":self.us_session.map(|s| json!({"start":s.start,"end":s.end})),"usLastFetch":self.us_last_fetch,"usError":self.us_error,"calendar":self.calendar_view(),"revision":self.revision,"now":now(),"dailySummaries":summaries,"intraday":intraday})
     }
     pub fn queue_intraday(&mut self, code: &str) {
+        if self.demo {
+            return; // intraday_view draws the demo's line; nothing to fetch
+        }
         let at = now();
         let fresh = self
             .saved
@@ -535,6 +560,11 @@ impl Core {
         }
     }
     pub fn intraday_view(&self, code: &str) -> Value {
+        if self.demo {
+            // Drawn from the quote on screen, so that a row's line and its percent always agree.
+            let last = self.quotes.get(code).and_then(|q| q.price);
+            return json!({"series":intraday::demo_series(code, last),"pending":false,"error":null,"demo":true});
+        }
         let date = intraday::day(now());
         let external = self
             .saved
@@ -1047,8 +1077,9 @@ pub fn evaluate(r: &mut Rule, q: &Quote, at: i64, demo: bool, open: bool) -> Opt
     } else {
         "降至"
     };
-    let unit = if !matches!(r.metric.as_str(), "price" | "mid") {
-        "%"
+    let percent = !matches!(r.metric.as_str(), "price" | "mid");
+    let unit = if percent {
+        "" // amount() writes the percent sign
     } else if q.market == "us" {
         "美元"
     } else {
@@ -1062,16 +1093,27 @@ pub fn evaluate(r: &mut Rule, q: &Quote, at: i64, demo: bool, open: bool) -> Opt
         };
         (
             format!(
-                "{} {} · {}期間內曾{} {:.2}{}（門檻 {:.2}；兩次更新之間的{}，非即時價）",
-                q.symbol, q.name, metric, direction, extreme, unit, r.threshold, side
+                "{} · {}期間內曾{} {}{}（門檻 {}；兩次更新之間的{}，非即時價）",
+                label(q),
+                metric,
+                direction,
+                amount(extreme, percent),
+                unit,
+                amount(r.threshold, percent),
+                side
             ),
             extreme,
         )
     } else {
         (
             format!(
-                "{} {} · {}{} {:.2}{}（門檻 {:.2}）",
-                q.symbol, q.name, metric, direction, value, unit, r.threshold
+                "{} · {}{} {}{}（門檻 {}）",
+                label(q),
+                metric,
+                direction,
+                amount(value, percent),
+                unit,
+                amount(r.threshold, percent)
             ),
             value,
         )
@@ -1089,36 +1131,73 @@ pub fn evaluate(r: &mut Rule, q: &Quote, at: i64, demo: bool, open: bool) -> Opt
     })
 }
 
+/// Yesterday's close of a demo symbol, and how far (percent) and when (phase) it swings around it.
+/// Every symbol has its own swing, so no two demo rows move by the same percent.
+pub fn demo_profile(code: &str) -> (f64, f64, f64) {
+    match code {
+        "t00" => (24000., 1.61, 0.),
+        "o00" => (260., 1.9, 0.6),
+        "2330" => (1010., 2., 0.3),
+        "0050" => (60., 1.8, 0.15),
+        _ => {
+            let seed = code.bytes().fold(7u32, |n, b| (n * 31 + b as u32) % 997) as f64;
+            (
+                100. + (seed % 90.) * 10.,
+                1.2 + (seed % 16.) / 10.,
+                (seed % 12.) / 10.,
+            )
+        }
+    }
+}
+/// Rounds a demo price to the step the symbol trades in (TWSE price steps; ETF codes start with
+/// 00). Indices and US prices have two decimals.
+pub fn demo_price(code: &str, price: f64) -> f64 {
+    let step = if is_index(code) || is_us(code) {
+        0.01
+    } else if code.starts_with("00") {
+        if price < 50. {
+            0.01
+        } else {
+            0.05
+        }
+    } else {
+        match price {
+            p if p < 10. => 0.01,
+            p if p < 50. => 0.05,
+            p if p < 100. => 0.1,
+            p if p < 500. => 0.5,
+            p if p < 1000. => 1.,
+            _ => 5.,
+        }
+    };
+    ((price / step).round() * step * 100.).round() / 100.
+}
 pub fn demo_quotes(codes: &[String], tick: u64) -> Vec<Quote> {
     let at = now();
     codes
         .iter()
-        .enumerate()
-        .map(|(i, c)| {
-            let base = if c == "t00" {
-                24000.
-            } else if c == "0050" {
-                60.
-            } else {
-                1000. + i as f64 * 10.
-            };
-            let p = base + (tick as f64 / 2.).sin() * base * 0.02;
+        .map(|c| {
+            let (base, swing, phase) = demo_profile(c);
+            let moved = (tick as f64 / 2. + phase).sin() * swing / 100.;
+            let p = demo_price(c, base * (1. + moved));
+            let percent = (p / base - 1.) * 100.;
             Quote {
                 symbol: c.clone(),
                 name: match c.as_str() {
                     "2330" => "台積電",
                     "0050" => "元大台灣50",
                     "t00" => "加權指數",
+                    "o00" => "櫃買指數",
                     _ => "模擬標的",
                 }
                 .into(),
-                price: Some((p * 100.).round() / 100.),
+                price: Some(p),
                 previous: Some(base),
                 bid: Some(p - 0.5),
                 ask: Some(p + 0.5),
-                change_percent: Some((p / base - 1.) * 100.),
+                change_percent: Some(percent),
                 mid: Some(p),
-                mid_change_percent: Some((p / base - 1.) * 100.),
+                mid_change_percent: Some(percent),
                 trade_at: Some(at),
                 day_high: Some(p),
                 day_low: Some(p),
@@ -1195,9 +1274,8 @@ pub fn evaluate_move(
         r.enabled = false;
     }
     let text = format!(
-        "{} {} · {} 分鐘內{} {:.2}%（{:.2} → {:.2}，依本程式看到的成交價）",
-        q.symbol,
-        q.name,
+        "{} · {} 分鐘內{} {:.2}%（{:.2} → {:.2}，依本程式看到的成交價）",
+        label(q),
         minutes,
         if drop { "急跌" } else { "急漲" },
         change.abs(),
@@ -1370,6 +1448,53 @@ fn apply_rule(next: &mut Core, args: &Value) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// The demo must look like a market: rows that differ, prices on the trading step, and both
+    /// alerts the README pictures use reachable.
+    #[test]
+    fn demo_symbols_move_on_their_own() {
+        let codes: Vec<String> = ["t00", "2330", "0050", "2454", "o00"]
+            .iter()
+            .map(|c| c.to_string())
+            .collect();
+        let mut lowest = [0f64; 5];
+        for tick in 1..=13 {
+            let quotes = demo_quotes(&codes, tick);
+            // The default watchlist's three rows; other symbols may meet by chance now and then.
+            let shown: std::collections::HashSet<String> = quotes[..3]
+                .iter()
+                .map(|q| format!("{:.2}", q.change_percent.unwrap()))
+                .collect();
+            assert_eq!(shown.len(), 3, "tick {tick}: {shown:?}");
+            for (low, q) in lowest.iter_mut().zip(&quotes) {
+                let p = q.price.unwrap();
+                assert_eq!(demo_price(&q.symbol, p), p);
+                *low = low.min(q.change_percent.unwrap());
+            }
+        }
+        assert!(
+            lowest[0] < -1.5,
+            "TAIEX reaches the -1.5% alert: {lowest:?}"
+        );
+        assert!(lowest[1] < -1., "2330 falls below 1000: {lowest:?}");
+        let end = intraday::demo_series("2330", Some(998.)).points;
+        assert_eq!(end.last().unwrap().price, Some(998.));
+    }
+    #[test]
+    fn an_index_alert_shows_the_name_without_the_source_code() {
+        let mut index = q(Some(100.), 0);
+        index.symbol = "t00".into();
+        index.name = "加權指數".into();
+        assert_eq!(label(&index), "加權指數");
+        index.name = String::new();
+        assert!(label(&index).starts_with("t00"));
+        let stock = q(Some(100.), 0);
+        assert_eq!(label(&stock), format!("{} {}", stock.symbol, stock.name));
+        let shown = [(998., false), (59.45, false), (59.5, false), (-1.5, true)];
+        assert_eq!(
+            shown.map(|(v, percent)| amount(v, percent)),
+            ["998", "59.45", "59.5", "-1.50%"]
+        );
+    }
     fn ev(r: &mut Rule, q: &Quote, at: i64, demo: bool) -> Option<Event> {
         evaluate(r, q, at, demo, trading(at))
     }

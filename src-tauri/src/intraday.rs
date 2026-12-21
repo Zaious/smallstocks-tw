@@ -114,7 +114,9 @@ pub fn fetch(client: &reqwest::blocking::Client, code: &str, otc: bool) -> Resul
     }
     Err("該標的尚無可用分鐘線".into())
 }
-pub fn demo_series(code: &str) -> Series {
+/// A made-up line for the demo: it starts near yesterday's close, wanders in the symbol's own way
+/// and ends at the demo quote on screen.
+pub fn demo_series(code: &str, last: Option<f64>) -> Series {
     let at = now();
     let start = local(at)
         .date_naive()
@@ -124,13 +126,8 @@ pub fn demo_series(code: &str) -> Series {
         .timestamp_millis()
         - 28800000;
     let n = ((at - start) / 60000).clamp(2, 270);
-    let base = if code == "t00" {
-        24000.
-    } else if code == "0050" {
-        60.
-    } else {
-        1010.
-    };
+    let (base, swing, phase) = crate::core::demo_profile(code);
+    let last = last.unwrap_or(base);
     Series {
         symbol: code.into(),
         date: day(at),
@@ -138,9 +135,19 @@ pub fn demo_series(code: &str) -> Series {
         fetched_at: at,
         partial: false,
         points: (0..=n)
-            .map(|i| Point {
-                at: start + i * 60000,
-                price: Some(base * (1. + (i as f64 / 22.).sin() * 0.008 + i as f64 * 0.00002)),
+            .map(|i| {
+                let (m, done) = (i as f64, i as f64 / n as f64);
+                let wander = (m / (19. + 9. * phase) + 5. * phase).sin()
+                    + 0.4 * (m / (6.5 + 3. * phase) + 11. * phase).sin()
+                    + 0.22 * (m / 2.9 + 17. * phase).sin() * (m / 13. + 3. * phase).cos()
+                    + 0.14 * (m / 1.7 + 23. * phase).sin();
+                let price = base
+                    + (last - base) * done
+                    + base * swing / 100. * 0.35 * wander * (1. - done.powi(6));
+                Point {
+                    at: start + i * 60000,
+                    price: Some(crate::core::demo_price(code, price)),
+                }
             })
             .collect(),
     }

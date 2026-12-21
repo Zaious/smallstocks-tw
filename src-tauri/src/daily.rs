@@ -43,32 +43,32 @@ pub fn demo_series(code: &str, month: &str) -> Series {
     let first = NaiveDate::parse_from_str(&format!("{month}-01"), "%Y-%m-%d").unwrap();
     let at = local(now());
     let mut days = Vec::new();
+    let (base, swing, phase) = crate::core::demo_profile(code);
+    let price = |i: i64| {
+        let moved = (i as f64 / 4. + 4. * phase).sin() + 0.4 * (i as f64 * 1.7 + 9. * phase).sin();
+        crate::core::demo_price(code, base * (1. + moved * swing / 100.))
+    };
+    let mut previous = price(-1);
     for i in 0..31 {
         let d = first + chrono::Duration::days(i);
         if d.month() != first.month() || d > at.date_naive() || d.weekday().number_from_monday() > 5
         {
             continue;
         }
-        let base = if code == "t00" {
-            24000.
-        } else if code == "0050" {
-            60.
-        } else {
-            1010.
-        };
-        let close = (base * (1. + (i as f64 / 4.).sin() * 0.025) * 100.).round() / 100.;
-        let change = (base * 0.002 * 100.).round() / 100.;
+        let close = price(i);
+        let change = close - previous;
         days.push(Day {
             date: d.format("%Y-%m-%d").to_string(),
-            open: close - change,
-            high: close + base * 0.005,
-            low: close - base * 0.006,
+            open: previous,
+            high: crate::core::demo_price(code, close.max(previous) + base * 0.005),
+            low: crate::core::demo_price(code, close.min(previous) - base * 0.006),
             close,
             change: Some(change),
-            change_percent: Some(change / (close - change) * 100.),
+            change_percent: Some(change / previous * 100.),
             volume: Some(1234000. + i as f64 * 1000.),
             volume_unit: "股".into(),
         });
+        previous = close;
     }
     Series {
         symbol: code.into(),

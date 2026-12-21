@@ -27,6 +27,14 @@ try {
     rights.every((x) => Math.abs(x - rights[0]) < 1),
     "terminal numeric columns aligned",
   );
+  const heights = await page
+    .locator(".console-field")
+    .evaluateAll((cells) => cells.map((c) => c.getBoundingClientRect().height));
+  assert.equal(
+    new Set(heights).size,
+    1,
+    "every terminal cell on one line height",
+  );
   const input = page.getByRole("textbox", { name: "終端機模式指令" });
   await input.fill("hel");
   await page.waitForTimeout(2300);

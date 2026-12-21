@@ -13,9 +13,11 @@
 //              the website's display-mode images (numbers, trend, minimal + hover, gray), each
 //              from its own run at the same tick as the hero
 //
-// The capture refuses a notice time outside the TWSE continuous session (09:00 to 13:30, Taipei)
-// unless --any-time is given: the demo stamps the notice with the real clock, and a price alert at
-// 17:21 cannot happen. It also refuses when the notice price and the watchlist row disagree.
+// Where the picture shows a time (hero, social, the hover detail of --minimal), the capture refuses
+// one outside the TWSE continuous session (09:00 to 13:30, Taipei) unless --any-time is given: the
+// demo stamps the notice with the real clock, and a price alert at 17:21 cannot happen. It also
+// refuses when the notice price and the watchlist row disagree. Take --trend after the close (or
+// late in the session), when the day's line is whole.
 // Needs a release build (npx tauri build --no-bundle); nothing else may be using the exe.
 import { spawn } from "node:child_process";
 import { mkdir, readFile, writeFile, stat } from "node:fs/promises";
@@ -30,9 +32,13 @@ const anyTime = process.argv.includes("--any-time");
 // What each capture sets up. hero: the README's first image (and the website's desk scene).
 // strip: the grey strip the website's alert section shows. social: the social preview, with the
 // index only, so that no company name appears on a card that travels without its caption.
-const tsmc = /2330 台積電 · 成交價降至 ([\d.]+)元（門檻 1000\.00）/;
+const tsmc = /2330 台積電 · 成交價降至 ([\d.]+)元（門檻 1000）/;
+// The rows at the moment that alert fires (core.rs demo_quotes): one move per symbol.
+const ROWS = ["23,864.46", "998", "59.45"];
+const MOVES = ["-0.56%", "-1.19%", "-0.92%"];
 const PROFILES = {
   hero: {
+    showsTime: true,
     watchlist: ["t00", "2330", "0050"],
     appearance: "small",
     notice: "card",
@@ -65,6 +71,7 @@ const PROFILES = {
     scale: 4,
   },
   social: {
+    showsTime: true,
     watchlist: ["t00"],
     appearance: "small",
     notice: "card",
@@ -76,7 +83,7 @@ const PROFILES = {
       channel: "card",
       repeat: "daily",
     },
-    text: /t00 加權指數 · 漲跌幅降至 (-?[\d.]+)%（門檻 -1\.50）/,
+    text: /^加權指數 · 漲跌幅降至 (-?[\d.]+)%（門檻 -1\.50%）/,
     row: "加權指數",
     percent: true,
   },
@@ -86,15 +93,16 @@ const PROFILES = {
 // demo quotes on, so nothing is changed during a run. The crossing tick is the same in every run.
 // set: numbers. trend: the single-row trend. minimal: the minimal bar and the hover detail of
 // 台積電. gray: the minimal bar in greyscale.
-PROFILES.set = { ...PROFILES.hero, scale: 4 };
+PROFILES.set = { ...PROFILES.hero, showsTime: false, scale: 4 };
 PROFILES.trend = {
   ...PROFILES.hero,
+  showsTime: false,
   scale: 4,
   rowDisplay: "trend",
   after: async ({ main, meta }) => {
     await main.locator(".trend-slot svg").nth(2).waitFor({ timeout: 30_000 });
     assert.ok(
-      meta.rows.every((r) => r.includes("-1.51%")),
+      meta.rows.every((r, i) => r.includes(MOVES[i])),
       "trend rows at the hero's tick",
     );
   },
@@ -112,7 +120,7 @@ PROFILES.minimal = {
     await wait(600);
     meta.detail = await detail.locator("body").innerText();
     assert.ok(
-      meta.detail.includes("994.71") && meta.detail.includes("-1.51%"),
+      meta.detail.includes(ROWS[1]) && meta.detail.includes(MOVES[1]),
       meta.detail,
     );
     const bottom = await detail.evaluate(() =>
@@ -129,6 +137,7 @@ PROFILES.minimal = {
 };
 PROFILES.gray = {
   ...PROFILES.hero,
+  showsTime: false,
   scale: 4,
   rowDisplay: "minimal",
   appearance: "gray",
@@ -209,7 +218,7 @@ async function capture() {
       rowDisplay: profile.rowDisplay ?? "numbers",
       showCodes: false,
       updateCheck: false,
-      refreshSeconds: 15,
+      refreshSeconds: 5, // the shortest the app allows; the alert then fires in about 40 seconds
     });
     await tool("set_watchlist", { symbols: profile.watchlist });
     // hero and strip: the README's own example alert, 台積電 跌破 1000, once each trading day.
@@ -237,9 +246,9 @@ async function capture() {
       .nth(profile.watchlist.length - 1)
       .waitFor();
     console.log(
-      "Waiting for the demo quote to cross the threshold (up to about four minutes)…",
+      "Waiting for the demo quote to cross the threshold (about 40 seconds)…",
     );
-    // Demo quotes swing ±2% around their base; each threshold is crossed once in a ~3-minute cycle.
+    // Demo quotes swing up to ±2% around their base; each threshold is crossed once in a ~1-minute cycle.
     const notice = notify.locator(`#stack .item.${profile.notice}`);
     await notice.waitFor({ timeout: 300_000 });
     const bar = profile.rowDisplay === "minimal"; // no rows, no latest line, no header
@@ -258,7 +267,8 @@ async function capture() {
     // Raw CDP rather than page.screenshot: Playwright keeps the monitor's scale (1.5x here) even
     // under a metrics override, and the composite needs a true 2x render on a transparent page.
     // `height` crops the capture to the content when a window is taller than what it shows.
-    const shoot = async (page, file, height) => {
+    // `left` drops the empty side of the notice window: a strip is as wide as its text.
+    const shoot = async (page, file, height, left = 0) => {
       const size = await page.evaluate(() => [innerWidth, innerHeight]);
       if (height) size[1] = height;
       const cdp = await page.context().newCDPSession(page);
@@ -272,13 +282,23 @@ async function capture() {
         color: { r: 0, g: 0, b: 0, a: 0 },
       });
       await wait(250);
-      const shot = await cdp.send("Page.captureScreenshot", { format: "png" });
+      const shot = await cdp.send("Page.captureScreenshot", {
+        format: "png",
+        clip: {
+          x: left,
+          y: 0,
+          width: size[0] - left,
+          height: size[1],
+          scale: 1,
+        },
+      });
       await writeFile(path.join(out, file), Buffer.from(shot.data, "base64"));
       await cdp.send("Emulation.setDefaultBackgroundColorOverride", {});
       await cdp.send("Emulation.clearDeviceMetricsOverride");
-      meta[file] = size;
+      meta[file] = [size[0] - left, size[1]];
     };
-    await shoot(notify, "notify.png");
+    const box = await notice.boundingBox();
+    await shoot(notify, "notify.png", undefined, Math.floor(box.x));
     await shoot(main, "main.png");
     if (profile.after) await profile.after({ tool, main, pages, shoot, meta });
     await writeFile(path.join(out, "meta.json"), JSON.stringify(meta, null, 2));
@@ -299,6 +319,10 @@ function check(meta) {
   if (!p.rowDisplay) {
     const row = meta.rows.find((r) => r.includes(p.row));
     assert.ok(row, p.row + " row");
+    if (meta.rows.length === ROWS.length)
+      meta.rows.forEach((r, i) =>
+        assert.ok(r.includes(ROWS[i]) && r.includes(MOVES[i]), r),
+      );
     const shown = p.percent
       ? Number(row.match(/(-?[\d.]+)%/)[1])
       : Number(row.match(/([\d,]+\.?\d*)/)[1].replace(/,/g, ""));
@@ -315,7 +339,7 @@ function check(meta) {
   const t = card.match(/(\d\d):(\d\d):(\d\d) · 合成示範/);
   assert.ok(t, "notice time");
   const minutes = Number(t[1]) * 60 + Number(t[2]);
-  if (!anyTime)
+  if (p.showsTime && !anyTime)
     assert.ok(
       minutes >= 9 * 60 && minutes < 13 * 60 + 30,
       `notice time ${t[0]} is outside 09:00-13:30; capture during the session or pass --any-time for a trial`,

@@ -9,6 +9,9 @@
   -webkit-box-orient: vertical;
   line-height: 1.45;
 }
+.title .keep {
+  white-space: nowrap;
+}
 .strip > .head,
 .strip > div {
   min-width: 0;

@@ -750,21 +750,14 @@ pub fn run() {
                     std::thread::sleep(Duration::from_secs(2));
                     let task = line_state.lock().unwrap_or_else(PoisonError::into_inner).intraday_queue.pop_front();
                     let Some(code) = task else { continue };
-                    let (demo, otc) = {
-                        let s = line_state.lock().unwrap_or_else(PoisonError::into_inner);
-                        (
-                            s.demo,
-                            s.saved
-                                .daily_cache
-                                .values()
-                                .any(|v| v.symbol == code && v.source == "TPEx"),
-                        )
-                    };
-                    let result = if demo {
-                        Ok(intraday::demo_series(&code))
-                    } else {
-                        intraday::fetch(&client, &code, otc)
-                    };
+                    let otc = line_state
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .saved
+                        .daily_cache
+                        .values()
+                        .any(|v| v.symbol == code && v.source == "TPEx");
+                    let result = intraday::fetch(&client, &code, otc);
                     let mut s = line_state.lock().unwrap_or_else(PoisonError::into_inner);
                     s.intraday_pending.remove(&code);
                     match result {

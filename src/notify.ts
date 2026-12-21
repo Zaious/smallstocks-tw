@@ -10,6 +10,10 @@ import {
 import { request } from "./client.ts";
 import { esc, time } from "./model.ts";
 import type { StockEvent } from "./model.ts";
+/** The threshold stays in one piece: "（門檻 1000）" goes to the next line whole instead of
+ *  breaking after 門檻. The longer notes in parentheses still wrap. */
+const titled = (text: string) =>
+  esc(text).replace(/（門檻 [^；）]*）/, '<span class="keep">$&</span>');
 const stack = document.querySelector<HTMLElement>("#stack")!;
 const win = getCurrentWindow();
 let queue: StockEvent[] = [];
@@ -31,7 +35,7 @@ async function next() {
       gray ? "#bfc1c5" : "#e8b04a",
     );
     const card = event.channel === "card";
-    stack.innerHTML = `<div class="item ${card ? "card" : "strip"}"><div class="${card ? "head" : ""}"><span class="title">${esc(event.text)}</span></div>${card ? `<span class="sub">${time(event.sourceAt)} · ${s.demo ? "合成示範" : "TWSE MIS"}</span>` : ""}</div>`;
+    stack.innerHTML = `<div class="item ${card ? "card" : "strip"}"><div class="${card ? "head" : ""}"><span class="title">${titled(event.text)}</span></div>${card ? `<span class="sub">${time(event.sourceAt)} · ${s.demo ? "合成示範" : "TWSE MIS"}</span>` : ""}</div>`;
     const monitor = await currentMonitor();
     const scale = monitor?.scaleFactor ?? 1;
     const w = Math.round(300 * scale),

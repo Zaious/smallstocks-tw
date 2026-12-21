@@ -31,6 +31,16 @@ if (!desktop && old) {
     /* Preview settings may be discarded. */
   }
 }
+/** Preview quotes: [price, yesterday's close, phase of the drawn lines]. The first three are the
+ *  desktop demo's own numbers at the moment its 2330 alert fires (core.rs demo_quotes). */
+const previewQuote = (c: string): [number, number, number] =>
+  c === "t00"
+    ? [23864.46, 24000, 0]
+    : c === "2330"
+      ? [998, 1010, 1.5]
+      : c === "0050"
+        ? [59.45, 60, 0.8]
+        : [1015, 1005, 2.2];
 export async function request(
   tool: string,
   args: Record<string, unknown> = {},
@@ -75,9 +85,8 @@ export async function request(
     preview.rules = preview.rules.filter((r) => r.id !== args.id);
   preview.now = Date.now();
   if (tool !== "get_status") preview.revision++;
-  for (const [i, c] of preview.watchlist.entries()) {
-    const base = c === "t00" ? 24180 : c === "0050" ? 62.4 : 1040;
-    const p = base + (i - 1) * 0.2;
+  for (const c of preview.watchlist) {
+    const [p, previous] = previewQuote(c);
     preview.quotes[c] = {
       symbol: c,
       name:
@@ -89,10 +98,10 @@ export async function request(
               ? "元大台灣50"
               : "示範標的",
       price: p,
-      previous: base - 3,
+      previous,
       bid: p - 0.5,
       ask: p + 0.5,
-      changePercent: (p / (base - 3) - 1) * 100,
+      changePercent: (p / previous - 1) * 100,
       sourceAt: preview.now,
       receivedAt: preview.now,
       date: "",
@@ -109,7 +118,7 @@ export async function request(
     );
     const start = new Date(preview.now);
     start.setHours(9, 0, 0, 0);
-    const base = preview.quotes[c]!.price!;
+    const [last, from, phase] = previewQuote(c);
     preview.intraday[c] = {
       series: {
         symbol: c,
@@ -119,7 +128,18 @@ export async function request(
         partial: false,
         points: Array.from({ length: 271 }, (_, i) => ({
           at: start.getTime() + i * 60000,
-          price: base * (1 + Math.sin(i / 24) * 0.008),
+          price:
+            from +
+            (last - from) * (i / 270) +
+            from *
+              0.006 *
+              (Math.sin(i / (19 + 6 * phase) + 5 * phase) +
+                0.4 * Math.sin(i / (6.5 + 2 * phase) + 11 * phase) +
+                0.22 *
+                  Math.sin(i / 2.9 + 17 * phase) *
+                  Math.cos(i / 13 + 3 * phase) +
+                0.14 * Math.sin(i / 1.7 + 23 * phase)) *
+              (1 - (i / 270) ** 6),
         })),
       },
       pending: false,
@@ -139,6 +159,17 @@ export async function daily(symbol: string, month: string): Promise<DailyView> {
   const days = [];
   const [y, m] = month.split("-").map(Number);
   const today = new Date().toISOString().slice(0, 10);
+  const [, base, phase] = previewQuote(symbol);
+  const closeOn = (d: number) =>
+    Number(
+      (
+        base *
+        (1 +
+          0.02 * Math.sin(d / 4 + 4 * phase) +
+          0.008 * Math.sin(d * 1.7 + 9 * phase))
+      ).toFixed(2),
+    );
+  let previous = closeOn(0);
   for (let d = 1; d <= 31; d++) {
     const date = new Date(Date.UTC(y!, m! - 1, d));
     const key = date.toISOString().slice(0, 10);
@@ -148,18 +179,19 @@ export async function daily(symbol: string, month: string): Promise<DailyView> {
       key > today
     )
       continue;
-    const close = Number((1000 + Math.sin(d / 4) * 25).toFixed(2));
+    const close = closeOn(d);
     days.push({
       date: key,
-      open: close - 2,
-      high: close + 5,
-      low: close - 8,
+      open: previous,
+      high: Math.max(close, previous) + base * 0.005,
+      low: Math.min(close, previous) - base * 0.006,
       close,
-      change: 2,
-      changePercent: (2 / (close - 2)) * 100,
+      change: close - previous,
+      changePercent: (close / previous - 1) * 100,
       volume: 1000000 + d * 10000,
       volumeUnit: "股",
     });
+    previous = close;
   }
   return {
     symbol,
