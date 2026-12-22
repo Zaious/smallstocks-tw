@@ -54,8 +54,13 @@ pub fn parse(v: &Value, year: i32, at: i64) -> Result<Calendar, String> {
         .iter()
         .position(|f| f == "名稱")
         .ok_or("休市日曆缺名稱")?;
+    let rows = v["data"].as_array().ok_or("休市日曆資料不存在")?;
+    if rows.is_empty() {
+        // A year that is not out yet comes back as an ok table with no rows.
+        return Err(format!("{year} 年的休市日曆尚未公布"));
+    }
     let mut closures: Vec<Closure> = Vec::new();
-    for row in v["data"].as_array().ok_or("休市日曆資料不存在")? {
+    for row in rows {
         let Some(date) = row[date_index]
             .as_str()
             .and_then(|d| NaiveDate::parse_from_str(d.trim(), "%Y-%m-%d").ok())
@@ -85,13 +90,19 @@ pub fn parse(v: &Value, year: i32, at: i64) -> Result<Calendar, String> {
     })
 }
 
+/// The source picks the year by a date inside it (`date=YYYYMMDD`). It ignores other parameter
+/// names and then answers with the latest published year, which in December is next year.
+pub fn query(year: i32) -> [(&'static str, String); 2] {
+    [
+        ("response", "json".to_string()),
+        ("date", format!("{year}0101")),
+    ]
+}
+
 pub fn fetch(client: &reqwest::blocking::Client, year: i32) -> Result<Calendar, String> {
     let v: Value = client
         .get("https://www.twse.com.tw/rwd/zh/holidaySchedule/holidaySchedule")
-        .query(&[
-            ("response", "json".to_string()),
-            ("queryYear", year.to_string()),
-        ])
+        .query(&query(year))
         .send()
         .and_then(|r| r.error_for_status())
         .and_then(|r| r.json())
@@ -138,5 +149,46 @@ mod tests {
         let mut renamed = table("115 年市場開休市日期", rows);
         renamed["fields"] = json!(["Date", "Name"]);
         assert!(parse(&renamed, 2026, 0).is_err());
+        // A year not out yet is an ok table with no rows (seen for 2028 on 2026-12-22).
+        assert_eq!(
+            parse(&table("117 年市場開休市日期", json!([])), 2028, 0).unwrap_err(),
+            "2028 年的休市日曆尚未公布"
+        );
+    }
+    #[test]
+    fn the_year_is_asked_for_by_a_date_in_it() {
+        // queryYear is ignored by the source; in December it then returns next year's table, so
+        // this year's table could not be loaded (seen on 2026-12-22).
+        let q = query(2026);
+        assert!(q.contains(&("date", "20260101".to_string())));
+        assert!(!q.iter().any(|(k, _)| *k == "queryYear"));
+    }
+    /// Reads the real source (network). Run by hand:
+    ///   cargo test --lib calendar_live -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn calendar_live_each_year_gets_its_own_table() {
+        let client = reqwest::blocking::Client::builder()
+            .timeout(std::time::Duration::from_secs(20))
+            .build()
+            .unwrap();
+        let year = chrono::Utc::now().year();
+        for y in [year - 1, year, year + 1] {
+            match fetch(&client, y) {
+                Ok(c) => {
+                    println!(
+                        "{y}: {} closures, first {}",
+                        c.closures.len(),
+                        c.closures[0].date
+                    );
+                    assert!(c
+                        .closures
+                        .iter()
+                        .all(|d| d.date.starts_with(&y.to_string())));
+                }
+                Err(e) => println!("{y}: {e}"),
+            }
+        }
+        assert!(fetch(&client, year).is_ok(), "this year's table must load");
     }
 }
