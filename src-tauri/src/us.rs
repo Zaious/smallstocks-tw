@@ -11,6 +11,111 @@ use serde_json::Value;
 
 pub const SOURCE: &str = "Yahoo Finance（非官方）";
 
+/// One entry of the shared Chinese-name list (src/us-names.json); the first name is shown.
+pub struct Named {
+    pub symbol: String,
+    pub names: Vec<String>,
+}
+struct Names {
+    indices: Vec<Named>,
+    stocks: Vec<Named>,
+}
+fn names() -> &'static Names {
+    static NAMES: std::sync::OnceLock<Names> = std::sync::OnceLock::new();
+    NAMES.get_or_init(|| {
+        let v: Value = serde_json::from_str(include_str!("../../src/us-names.json"))
+            .expect("us-names.json is valid JSON");
+        let list = |key: &str| -> Vec<Named> {
+            v[key]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|e| {
+                    Some(Named {
+                        symbol: e["symbol"].as_str()?.to_owned(),
+                        names: e["names"]
+                            .as_array()?
+                            .iter()
+                            .filter_map(|n| n.as_str().map(str::to_owned))
+                            .collect(),
+                    })
+                })
+                .filter(|n| !n.names.is_empty())
+                .collect()
+        };
+        Names {
+            indices: list("indices"),
+            stocks: list("stocks"),
+        }
+    })
+}
+/// The US indices the app follows (^SOX, ^IXIC, ^GSPC, ^DJI); Yahoo has many more, not offered.
+pub fn is_index(code: &str) -> bool {
+    names().indices.iter().any(|n| n.symbol == code)
+}
+/// The Chinese name of a US index (費城半導體 for ^SOX).
+pub fn index_name(code: &str) -> Option<&'static str> {
+    names()
+        .indices
+        .iter()
+        .find(|n| n.symbol == code)
+        .map(|n| n.names[0].as_str())
+}
+/// A US index typed by one of its names (費半, 那斯達克) or its code without the caret.
+pub fn index_alias(text: &str) -> Option<String> {
+    let t = text.trim();
+    names()
+        .indices
+        .iter()
+        .find(|n| {
+            n.names.iter().any(|a| a.eq_ignore_ascii_case(t)) || n.symbol.eq_ignore_ascii_case(t)
+        })
+        .map(|n| n.symbol.clone())
+}
+/// Symbols whose Chinese name contains the query, the closest first: an exact name, then a name
+/// that starts with it, then one that contains it. Yahoo's search finds nothing for Chinese text.
+pub fn search_names(query: &str) -> Vec<(String, String)> {
+    let q = query.trim();
+    if q.is_empty() {
+        return Vec::new();
+    }
+    let mut hits: Vec<(u8, String, String)> = names()
+        .indices
+        .iter()
+        .chain(&names().stocks)
+        .filter_map(|n| {
+            // An index by its code, with or without the caret (SOX, ^SOX).
+            if n.symbol.starts_with('^')
+                && n.symbol
+                    .trim_start_matches('^')
+                    .eq_ignore_ascii_case(q.trim_start_matches('^'))
+            {
+                return Some((0, n.symbol.clone(), n.names[0].clone()));
+            }
+            let rank = n
+                .names
+                .iter()
+                .filter_map(|a| {
+                    if a.eq_ignore_ascii_case(q) {
+                        Some((0, a))
+                    } else if a.starts_with(q) {
+                        Some((1, a))
+                    } else if a.contains(q) {
+                        Some((2, a))
+                    } else {
+                        None
+                    }
+                })
+                .min_by_key(|(r, _)| *r)?;
+            // An exact alias is shown as typed (台積ADR), so a pasted name matches it exactly.
+            let shown = if rank.0 == 0 { rank.1 } else { &n.names[0] };
+            Some((rank.0, n.symbol.clone(), shown.clone()))
+        })
+        .collect();
+    hits.sort_by_key(|(r, _, _)| *r);
+    hits.into_iter().map(|(_, s, n)| (s, n)).collect()
+}
+
 /// The regular session the source reported: start and end (ms) and the exchange's UTC offset (s).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Session {
@@ -126,8 +231,9 @@ pub fn parse_spark(v: &Value, received: i64) -> Result<Spark, String> {
             continue;
         };
         let previous = num(&meta["previousClose"]).or(num(&meta["chartPreviousClose"]));
-        let name = meta["shortName"]
-            .as_str()
+        // An index is shown by its Chinese name (費城半導體, not "PHLX Semiconductor").
+        let name = index_name(&code)
+            .or(meta["shortName"].as_str())
             .or(meta["longName"].as_str())
             .unwrap_or(&code)
             .trim()
@@ -237,6 +343,38 @@ mod tests {
         );
         assert_eq!(s.series.len(), 1, "two prices needed for a line");
         assert_eq!(s.series[0].points.len(), 3);
+    }
+
+    #[test]
+    fn chinese_names_find_us_symbols_and_the_four_indices() {
+        use crate::core::{is_index, is_us, symbol};
+        assert_eq!(search_names("輝達")[0], ("NVDA".into(), "輝達".into()));
+        assert_eq!(search_names("台積ADR")[0], ("TSM".into(), "台積ADR".into()));
+        // Exact first, then names that only contain the query.
+        let fei: Vec<String> = search_names("費半").into_iter().map(|(c, _)| c).collect();
+        assert_eq!(fei[0], "^SOX");
+        assert!(fei.contains(&"SOXX".to_string()) && fei.contains(&"SOXL".to_string()));
+        assert_eq!(search_names("sox")[0], ("^SOX".into(), "費城半導體".into()));
+        assert!(
+            search_names("台達電").is_empty(),
+            "a Taiwan name is not a US one"
+        );
+        assert_eq!(symbol("費半"), Some("^SOX".into()));
+        assert_eq!(symbol("那斯達克"), Some("^IXIC".into()));
+        assert_eq!(symbol("^gspc"), Some("^GSPC".into()));
+        assert_eq!(symbol("^VIX"), None, "only the listed indices");
+        assert!(is_us("^DJI") && is_index("^DJI") && !is_index("AAPL"));
+        assert_eq!(index_name("^SOX"), Some("費城半導體"));
+    }
+
+    #[test]
+    fn an_index_is_named_in_chinese() {
+        let at = 1794603600;
+        let v = json!({"spark":{"result":[
+            {"symbol":"^SOX","response":[{"meta":meta("^SOX",7000.,at)}]}
+        ]}});
+        let s = parse_spark(&v, at * 1000).unwrap();
+        assert_eq!(s.quotes[0].name, "費城半導體");
     }
 
     #[test]

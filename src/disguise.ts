@@ -1,4 +1,5 @@
 import {
+  indexName,
   esc,
   number,
   change,
@@ -56,7 +57,7 @@ function values(s: Snapshot, c: string) {
     live = livePrice(q);
   return {
     code: c,
-    name: q?.name || (c === "t00" ? "加權指數" : c === "o00" ? "櫃買指數" : ""),
+    name: q?.name || indexName(c),
     price: closed ? d?.close : live.price,
     book: !closed && live.basis === "book",
     date: d?.date,

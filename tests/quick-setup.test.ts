@@ -18,6 +18,15 @@ describe("pasting a list", () => {
       queries("台積電 聯發科、0050，AAPL\n2330.TW  BRK.B 大盤 台積電"),
     ).toEqual(["台積電", "聯發科", "0050", "AAPL", "2330", "BRK-B", "t00"]);
   });
+  it("reads US indices by name or code", () => {
+    expect(queries("費半 那斯達克 ^GSPC 道瓊\n輝達")).toEqual([
+      "^SOX",
+      "^IXIC",
+      "^GSPC",
+      "^DJI",
+      "輝達",
+    ]);
+  });
   it("drops the prices and percentages of a list copied from a quote table", () => {
     expect(
       queries("2330 台積電 1,040 +0.48%\n0050 元大台灣50 62.60 -0.32%"),
@@ -219,5 +228,25 @@ describe("looking the list up", () => {
       throw new Error("offline");
     });
     expect(r!.status).toBe("missing");
+  });
+});
+
+describe("US indices", () => {
+  it("are found without a lookup and named in Chinese", async () => {
+    const [r] = await resolveSetup(
+      parseSetup("費半 跌 2%").targets,
+      async () => {
+        throw new Error("no lookup for an index");
+      },
+    );
+    expect(r).toMatchObject({
+      status: "ok",
+      symbol: "^SOX",
+      name: "費城半導體",
+    });
+    expect(r!.rules[0]).toMatchObject({
+      metric: "changePercent",
+      threshold: -2,
+    });
   });
 });

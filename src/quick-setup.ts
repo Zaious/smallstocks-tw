@@ -1,7 +1,8 @@
 // Quick setup: a pasted list (names or codes, mixed, even copied from a broker app with prices in
 // it) plus optional one-line alerts such as "台積電 跌破 1000". The text is only parsed here; every
 // name is looked up against the real source before anything is saved, and core.rs validates again.
-import { esc, isUs, ruleText } from "./model.ts";
+import { esc, indexName, isUs, ruleText } from "./model.ts";
+import usNames from "./us-names.json";
 import type { Rule } from "./model.ts";
 export type SetupRule = {
   metric: "price" | "changePercent" | "move";
@@ -45,12 +46,19 @@ const INDEX: Record<string, string> = {
   櫃買: "o00",
   櫃買指數: "o00",
   o00: "o00",
+  // US indices by any of their names (費半) or code (^SOX).
+  ...Object.fromEntries(
+    usNames.indices.flatMap((i) => [
+      ...i.names.map((n) => [n, i.symbol]),
+      [i.symbol, i.symbol],
+    ]),
+  ),
 };
 /** A code as typed: Taiwan digits (optionally .TW/.TWO), an index, or an upper-case US ticker. */
 function code(token: string): string | null {
   const t = token.trim();
-  if (INDEX[t] || INDEX[t.toLowerCase()])
-    return INDEX[t] ?? INDEX[t.toLowerCase()]!;
+  const index = INDEX[t] ?? INDEX[t.toLowerCase()] ?? INDEX[t.toUpperCase()];
+  if (index) return index;
   const tw = /^(\d{4,6}[A-Za-z]?)(\.TWO?)?$/i.exec(t);
   if (tw) return tw[1]!.toUpperCase();
   if (/^[A-Z]{1,5}([.-][A-Z]{1,2})?$/.test(t)) return t.replace(".", "-");
@@ -159,7 +167,6 @@ export type Resolved = SetupTarget & {
   name?: string;
   options: Found[];
 };
-const INDEX_NAME: Record<string, string> = { t00: "加權指數", o00: "櫃買指數" };
 
 /** Looks each target up with `search` (the same lookup as the manage page's search box). */
 export async function resolveSetup(
@@ -167,12 +174,12 @@ export async function resolveSetup(
   search: (q: string) => Promise<Found[]>,
 ): Promise<Resolved[]> {
   const one = async (t: SetupTarget): Promise<Resolved> => {
-    if (INDEX_NAME[t.query])
+    if (indexName(t.query))
       return {
         ...t,
         status: "ok",
         symbol: t.query,
-        name: INDEX_NAME[t.query],
+        name: indexName(t.query),
         options: [],
       };
     let found: Found[] = [];
@@ -315,7 +322,7 @@ export function setupRequest(
 export const AI_PROMPT = `請幫我把下面的股票整理成 SmallStocks TW（台股桌面看盤小工具）可以貼上的格式。
 
 規則：
-1. 一行一檔，寫股票代號：台股寫數字代號（例如 2330），美股寫英文代號（例如 AAPL），加權指數寫 t00，櫃買指數寫 o00。
+1. 一行一檔，寫股票代號：台股寫數字代號（例如 2330），美股寫英文代號（例如 AAPL），加權指數寫 t00，櫃買指數寫 o00；美股指數只有這四個：費城半導體寫 ^SOX、那斯達克寫 ^IXIC、標普500寫 ^GSPC、道瓊工業寫 ^DJI。
 2. 如果我有提到提醒條件，寫在同一行代號後面，只能用這幾種寫法：
    - 成交價：「跌破 1000」或「漲到 1200」
    - 當日漲跌幅：「跌 3%」或「漲 5%」

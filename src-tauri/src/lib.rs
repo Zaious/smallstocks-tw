@@ -407,16 +407,31 @@ async fn search_stocks(query: String) -> Result<Value, String> {
                         .collect()
                 })
         };
-        let mut tw = mis(q);
+        // US symbols by Chinese name (輝達, 費半) from the app's own list: Yahoo finds none.
+        let named: Vec<Value> = us::search_names(q)
+            .into_iter()
+            .map(|(c, n)| json!({"symbol":c,"name":n,"market":"us"}))
+            .collect();
+        let mut tw = if q.starts_with('^') {
+            Ok(Vec::new())
+        } else {
+            mis(q)
+        };
         // The source finds nothing for names starting with some characters (元大台灣50, 兆豐金,
-        // checked 2026-11-17) but finds them from the second character on.
-        if matches!(&tw, Ok(l) if l.is_empty()) && !q.is_ascii() && q.chars().count() >= 2 {
+        // checked 2026-11-17) but finds them from the second character on. Not when the name is a
+        // US one (輝達 would otherwise turn into every stock with 達 in it).
+        if matches!(&tw, Ok(l) if l.is_empty())
+            && named.is_empty()
+            && !q.is_ascii()
+            && q.chars().count() >= 2
+        {
             let rest: String = q.chars().skip(1).collect();
             tw = mis(&rest);
         }
         // Latin letters: also US listings from Yahoo's public search (unofficial).
-        let latin = q.is_ascii() && q.chars().any(|c| c.is_ascii_alphabetic());
-        let us: Vec<Value> = if latin {
+        let latin =
+            q.is_ascii() && q.chars().any(|c| c.is_ascii_alphabetic()) && !q.starts_with('^');
+        let mut us: Vec<Value> = if latin {
             client
                 .get(us::search_url(q))
                 .send()
@@ -432,6 +447,10 @@ async fn search_stocks(query: String) -> Result<Value, String> {
         } else {
             Vec::new()
         };
+        for n in named.into_iter().rev() {
+            us.retain(|u| u["symbol"] != n["symbol"]);
+            us.insert(0, n);
+        }
         if us.is_empty() {
             tw.as_ref().map_err(|e| e.clone())?;
         }

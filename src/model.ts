@@ -1,3 +1,4 @@
+import usNames from "./us-names.json";
 export type Appearance = "small" | "gray" | "terminal" | "txt";
 export interface Day {
   date: string;
@@ -179,8 +180,18 @@ export function livePrice(q: Quote | undefined): {
   return { price: null, pct: null, basis: "none" };
 }
 export const BOOK_NOTE = "委託價（買賣中間價），非成交價";
-/** US tickers start with a letter; Taiwan codes start with a digit (indices are t00 / o00). */
-export const isUs = (c: string) => /^[A-Z]/.test(c);
+/** US tickers start with a letter and US indices with ^ (^SOX); Taiwan codes start with a digit
+ * (indices are t00 / o00). */
+export const isUs = (c: string) => /^[A-Z^]/.test(c);
+/** Index names: the two Taiwan indices and the US ones from the shared list (src/us-names.json). */
+const INDEX_NAMES: Record<string, string> = {
+  t00: "加權指數",
+  o00: "櫃買指數",
+  ...Object.fromEntries(usNames.indices.map((i) => [i.symbol, i.names[0]!])),
+};
+export const isIndex = (c: string) => c in INDEX_NAMES;
+/** The name to show before the first quote arrives: an index's own name, otherwise "". */
+export const indexName = (c: string) => INDEX_NAMES[c] ?? "";
 export const marketOf = (c: string): "tw" | "us" => (isUs(c) ? "us" : "tw");
 /** True for the row where US symbols begin after Taiwan ones: the place for the divider. */
 export const marketBreak = (s: Pick<Snapshot, "watchlist">, i: number) =>
@@ -281,7 +292,7 @@ export function latestCloseDate(
 export const ruleText = (r: Rule) =>
   r.metric === "move"
     ? `${r.symbol} · ${r.windowMinutes ?? 5} 分鐘內${r.direction === "above" ? "急漲" : "急跌"} ${number(r.threshold)}%`
-    : `${r.symbol} · ${METRIC_LABEL[r.metric] ?? r.metric}${r.direction === "above" ? "升至" : "降至"} ${number(r.threshold)}${r.metric === "price" || r.metric === "mid" ? (isUs(r.symbol) ? " 美元" : " 元") : "%"}`;
+    : `${r.symbol} · ${METRIC_LABEL[r.metric] ?? r.metric}${r.direction === "above" ? "升至" : "降至"} ${number(r.threshold)}${r.metric === "price" || r.metric === "mid" ? (isIndex(r.symbol) ? " 點" : isUs(r.symbol) ? " 美元" : " 元") : "%"}`;
 const METRIC_LABEL: Record<string, string> = {
   price: "成交價",
   changePercent: "漲跌幅",

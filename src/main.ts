@@ -33,6 +33,7 @@ import type { McpKind } from "./mcp-setup.ts";
 import type { Newer } from "./updates.ts";
 import { desktop, request, search, daily } from "./client.ts";
 import {
+  indexName,
   esc,
   number,
   change,
@@ -532,8 +533,7 @@ function rows() {
         const stamp = closed
           ? (d?.date ?? "尚未取得正式收盤")
           : time(q?.sourceAt);
-        const name =
-          q?.name || (c === "t00" ? "加權指數" : c === "o00" ? "櫃買指數" : "");
+        const name = q?.name || indexName(c);
         const sign = (pct ?? 0) > 0 ? "up" : (pct ?? 0) < 0 ? "down" : "flat";
         const trend =
           state.settings.rowDisplay === "trend" ? trendCell(state, c) : null;

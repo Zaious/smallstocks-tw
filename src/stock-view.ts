@@ -1,4 +1,5 @@
 import {
+  indexName,
   esc,
   number,
   change,
@@ -34,8 +35,7 @@ export function stockDetail(s: Snapshot, c: string): StockDetail {
   const q = s.quotes[c],
     closed = closedFor(s, c),
     d = closed ? closeDay(s, c) : undefined;
-  const name =
-      q?.name || (c === "t00" ? "加權指數" : c === "o00" ? "櫃買指數" : c),
+  const name = q?.name || indexName(c) || c,
     live = livePrice(q),
     age = closed ? null : ageSeconds(q, s.now),
     price = (closed ? d?.close : live.price) ?? null,

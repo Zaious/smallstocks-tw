@@ -1,6 +1,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import type { Snapshot, DailyView } from "./model.ts";
-import { isUs } from "./model.ts";
+import { indexName, isUs } from "./model.ts";
+import usNames from "./us-names.json";
 export const desktop = isTauri();
 let preview: Snapshot = {
   watchlist: ["t00", "2330", "0050"],
@@ -90,13 +91,8 @@ export async function request(
     preview.quotes[c] = {
       symbol: c,
       name:
-        c === "t00"
-          ? "加權指數"
-          : c === "2330"
-            ? "台積電"
-            : c === "0050"
-              ? "元大台灣50"
-              : "示範標的",
+        indexName(c) ||
+        (c === "2330" ? "台積電" : c === "0050" ? "元大台灣50" : "示範標的"),
       price: p,
       previous,
       bid: p - 0.5,
@@ -207,9 +203,24 @@ export async function search(
   query: string,
 ): Promise<{ symbol: string; name: string; market?: "tw" | "us" }[]> {
   if (desktop) return invoke("search_stocks", { query });
+  const q = query.trim();
+  const named = [...usNames.indices, ...usNames.stocks]
+    .filter(
+      (e) =>
+        e.names.some((n) => n.includes(q)) ||
+        e.symbol.replace("^", "") === q.toUpperCase().replace("^", ""),
+    )
+    .map((e) => ({
+      symbol: e.symbol,
+      name: e.names.includes(q) ? q : e.names[0]!,
+      market: "us" as const,
+    }));
   return [
-    { symbol: "2330", name: "台積電" },
-    { symbol: "0050", name: "元大台灣50" },
-    { symbol: "6488", name: "環球晶" },
-  ].filter((r) => r.name.includes(query) || r.symbol.includes(query));
+    ...[
+      { symbol: "2330", name: "台積電" },
+      { symbol: "0050", name: "元大台灣50" },
+      { symbol: "6488", name: "環球晶" },
+    ].filter((r) => r.name.includes(q) || r.symbol.includes(q)),
+    ...named,
+  ];
 }

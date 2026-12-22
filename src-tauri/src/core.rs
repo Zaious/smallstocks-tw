@@ -30,11 +30,11 @@ fn num(v: &Value) -> Option<f64> {
 pub fn is_us(code: &str) -> bool {
     code.as_bytes()
         .first()
-        .is_some_and(|b| b.is_ascii_uppercase())
+        .is_some_and(|b| b.is_ascii_uppercase() || *b == b'^')
 }
-/// The two index codes the app watches: TAIEX and the TPEx index.
+/// The index codes the app watches: TAIEX and the TPEx index, and the US indices (^SOX…).
 pub fn is_index(code: &str) -> bool {
-    matches!(code, "t00" | "o00")
+    matches!(code, "t00" | "o00") || crate::us::is_index(code)
 }
 /// How an alert names its symbol: code and name for a stock; an index by its name alone, because
 /// t00 and o00 are source codes nobody trades by.
@@ -68,6 +68,18 @@ pub fn symbol(s: &str) -> Option<String> {
     }
     if matches!(s.as_str(), "櫃買" | "櫃買指數" | "O00") {
         return Some("o00".into());
+    }
+    // US indices by name (費半) or code (^SOX); only the ones the app lists.
+    if s.starts_with('^') {
+        return crate::us::is_index(&s).then_some(s);
+    }
+    if let Some(code) = s
+        .chars()
+        .any(|c| !c.is_ascii())
+        .then(|| crate::us::index_alias(&s))
+        .flatten()
+    {
+        return Some(code);
     }
     let s = s.trim_end_matches(".TWO").trim_end_matches(".TW");
     let digits = s.chars().take_while(|c| c.is_ascii_digit()).count();
@@ -1080,6 +1092,8 @@ pub fn evaluate(r: &mut Rule, q: &Quote, at: i64, demo: bool, open: bool) -> Opt
     let percent = !matches!(r.metric.as_str(), "price" | "mid");
     let unit = if percent {
         "" // amount() writes the percent sign
+    } else if is_index(&q.symbol) {
+        "點"
     } else if q.market == "us" {
         "美元"
     } else {
@@ -1188,7 +1202,7 @@ pub fn demo_quotes(codes: &[String], tick: u64) -> Vec<Quote> {
                     "0050" => "元大台灣50",
                     "t00" => "加權指數",
                     "o00" => "櫃買指數",
-                    _ => "模擬標的",
+                    c => crate::us::index_name(c).unwrap_or("模擬標的"),
                 }
                 .into(),
                 price: Some(p),
@@ -1545,6 +1559,25 @@ mod tests {
             .with_ymd_and_hms(2026, 11, 6, 10, 0, 0)
             .unwrap()
             .timestamp_millis()
+    }
+    #[test]
+    fn an_index_alert_is_in_points_and_named_without_its_code() {
+        let t = ts();
+        let mut r = rule();
+        r.symbol = "t00".into();
+        let index = |p: f64, at: i64| Quote {
+            symbol: "t00".into(),
+            name: "加權指數".into(),
+            ..q(Some(p), at)
+        };
+        assert!(ev(&mut r, &index(100., t), t, false).is_none());
+        let e = ev(&mut r, &index(106., t + 5000), t + 5000, false).unwrap();
+        assert!(
+            e.text.contains("點") && !e.text.contains("元"),
+            "{}",
+            e.text
+        );
+        assert!(e.text.starts_with("加權指數"), "{}", e.text);
     }
     #[test]
     fn crossing_and_restart_latch() {
