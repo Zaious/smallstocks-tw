@@ -632,7 +632,7 @@ dd {
   color: var(--muted);
 }
 .notice-arrives img {
-  width: 92%;
+  width: 83%; /* the strip is 271 px wide in the app, a card 300 */
   box-shadow: 0 7px 24px #0001;
   border-radius: 7px;
 }
