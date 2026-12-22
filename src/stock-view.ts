@@ -1,5 +1,7 @@
 import {
   indexName,
+  extendedFor,
+  EXTENDED_LABEL,
   esc,
   number,
   change,
@@ -30,11 +32,14 @@ export interface StockDetail {
   mark: string;
   appearance: string;
   demo: boolean;
+  /** Pre-market / after-hours trade while the US session is shut; the values above stay the close. */
+  extended?: { label: string; price: number; pct: number; time: string };
 }
 export function stockDetail(s: Snapshot, c: string): StockDetail {
   const q = s.quotes[c],
     closed = closedFor(s, c),
-    d = closed ? closeDay(s, c) : undefined;
+    d = closed ? closeDay(s, c) : undefined,
+    ext = extendedFor(s, c);
   const name = q?.name || indexName(c) || c,
     live = livePrice(q),
     age = closed ? null : ageSeconds(q, s.now),
@@ -102,11 +107,19 @@ export function stockDetail(s: Snapshot, c: string): StockDetail {
             : "○",
     appearance: s.settings.appearance,
     demo: s.demo,
+    ...(ext && {
+      extended: {
+        label: EXTENDED_LABEL[ext.session],
+        price: ext.price,
+        pct: ext.changePercent,
+        time: time(ext.at),
+      },
+    }),
   };
 }
 export function detailLabel(d: StockDetail) {
-  return `${d.name}（${d.symbol}） · ${d.mark} · 價格 ${number(d.price)} · 漲跌 ${change(d.pct)} · ${d.date} ${d.sourceTime} · ${d.status}`;
+  return `${d.name}（${d.symbol}） · ${d.mark} · 價格 ${number(d.price)} · 漲跌 ${change(d.pct)} · ${d.date} ${d.sourceTime} · ${d.status}${d.extended ? ` · ${d.extended.label} ${number(d.extended.price)} ${change(d.extended.pct)} ${d.extended.time}` : ""}`;
 }
 export function detailMarkup(d: StockDetail): string {
-  return `<div class="detail-heading"><strong>${esc(d.name)}</strong>${d.name !== d.symbol ? `<span>${esc(d.symbol)}</span>` : ""}</div><div class="detail-values"><b>${d.basis === "book" ? '<small class="book-tag">委</small>' : ""}${number(d.price)}</b><span class="${d.direction}">${change(d.pct)}</span></div><div class="detail-date">${esc(d.date)}　${esc(d.sourceTime)}</div><div class="detail-status">${esc(d.status)}</div><div class="detail-source">${d.demo ? "合成示範資料" : esc(d.source)}</div>`;
+  return `<div class="detail-heading"><strong>${esc(d.name)}</strong>${d.name !== d.symbol ? `<span>${esc(d.symbol)}</span>` : ""}</div><div class="detail-values"><b>${d.basis === "book" ? '<small class="book-tag">委</small>' : ""}${number(d.price)}</b><span class="${d.direction}">${change(d.pct)}</span></div><div class="detail-date">${esc(d.date)}　${esc(d.sourceTime)}</div><div class="detail-status">${esc(d.status)}</div>${d.extended ? `<div class="detail-ext">${esc(d.extended.label)} ${number(d.extended.price)} <span>${change(d.extended.pct)}</span> · ${esc(d.extended.time)}（非正式交易時段，不觸發提醒）</div>` : ""}<div class="detail-source">${d.demo ? "合成示範資料" : esc(d.source)}</div>`;
 }

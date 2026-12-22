@@ -1,5 +1,7 @@
 import {
   indexName,
+  extendedFor,
+  EXTENDED_LABEL,
   esc,
   number,
   change,
@@ -54,29 +56,35 @@ function values(s: Snapshot, c: string) {
   const q = s.quotes[c],
     closed = closedFor(s, c),
     d = closed ? closeDay(s, c) : undefined,
-    live = livePrice(q);
+    live = livePrice(q),
+    ext = extendedFor(s, c);
   return {
     code: c,
     name: q?.name || indexName(c),
-    price: closed ? d?.close : live.price,
+    price: ext ? ext.price : closed ? d?.close : live.price,
     book: !closed && live.basis === "book",
+    ext: ext?.session,
     date: d?.date,
-    pct: closed ? d?.changePercent : live.pct,
-    status: closed
-      ? d
-        ? d.date !== latestCloseDate(s, marketOf(c))
-          ? d.date.slice(5).replace("-", "/")
-          : d.kind === "final"
-            ? "CLOSED(MIS)"
-            : "CLOSED"
-        : "WAITING"
-      : stale(q, s.now)
-        ? "STALE"
-        : live.basis === "book"
-          ? "BOOK"
-          : live.basis === "none"
-            ? "NO PRICE"
-            : "OK",
+    pct: ext ? ext.changePercent : closed ? d?.changePercent : live.pct,
+    status: ext
+      ? ext.session === "pre"
+        ? "PRE"
+        : "POST"
+      : closed
+        ? d
+          ? d.date !== latestCloseDate(s, marketOf(c))
+            ? d.date.slice(5).replace("-", "/")
+            : d.kind === "final"
+              ? "CLOSED(MIS)"
+              : "CLOSED"
+          : "WAITING"
+        : stale(q, s.now)
+          ? "STALE"
+          : live.basis === "book"
+            ? "BOOK"
+            : live.basis === "none"
+              ? "NO PRICE"
+              : "OK",
   };
 }
 function dateLabel(s: Snapshot) {
@@ -111,6 +119,7 @@ export function notepadText(s: Snapshot): string {
           ((v.book ? "~" : "") + number(v.price)).padStart(10) +
           "  " +
           change(v.pct).padStart(8) +
+          (v.ext ? `  ${EXTENDED_LABEL[v.ext]}` : "") +
           (v.date && v.date !== latestCloseDate(s, marketOf(c))
             ? `  (${v.date.slice(5).replace("-", "/")})`
             : ""),

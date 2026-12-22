@@ -34,6 +34,9 @@ import type { Newer } from "./updates.ts";
 import { desktop, request, search, daily } from "./client.ts";
 import {
   indexName,
+  extendedFor,
+  EXTENDED_LABEL,
+  EXTENDED_AGING_MS,
   esc,
   number,
   change,
@@ -529,7 +532,20 @@ function rows() {
         const commonDate = latestCloseDate(state, marketOf(c));
         const d = closed ? closeDay(state, c) : undefined;
         const live = livePrice(q);
-        const pct = closed ? d?.changePercent : live.pct;
+        const extended = extendedFor(state, c);
+        // A row drawing a trend line shows no price, so its percent stays the close's: an
+        // extended-hours percent without its 前／後 mark would read as the day's change.
+        const ext =
+          state.settings.rowDisplay === "trend" ? undefined : extended;
+        const pct = ext
+          ? ext.changePercent
+          : closed
+            ? d?.changePercent
+            : live.pct;
+        const extOld = ext && state.now - ext.at > EXTENDED_AGING_MS;
+        const extNote = extended
+          ? `${EXTENDED_LABEL[extended.session]} ${time(extended.at)} · 價格 ${number(extended.price)} ${change(extended.changePercent)}（相對最近收盤 ${number(extended.base)}，非正式交易時段，不觸發提醒）`
+          : "";
         const stamp = closed
           ? (d?.date ?? "尚未取得正式收盤")
           : time(q?.sourceAt);
@@ -537,7 +553,7 @@ function rows() {
         const sign = (pct ?? 0) > 0 ? "up" : (pct ?? 0) < 0 ? "down" : "flat";
         const trend =
           state.settings.rowDisplay === "trend" ? trendCell(state, c) : null;
-        return `<button class="quote ${sign}${!closed && stale(q, state.now) ? " stale" : !closed && aging(q, state.now) ? " aging" : ""}${marketBreak(state, i) ? " market-start" : ""}" data-quote="${esc(c)}" title="${esc(name && name !== c ? `${name}（${c}）` : c)} · ${closed ? (isUs(c) ? "美股最近收盤" : "正式收盤") : "來源時間"} ${esc(stamp)} · ${!closed && live.basis === "book" ? BOOK_NOTE : "價格"} ${number(closed ? d?.close : live.price)}${trend ? " · " + esc(trend.title) : ""} · 點擊查看行情"><span class="stock-name">${state.settings.showCodes || !name ? `<span class="stock-code">${esc(c)}</span>` : ""}<strong>${esc(name)}</strong></span>${trend ? `<span class="trend-slot">${trend.html}</span>` : `<span class="price${!closed && live.basis === "book" ? " book" : ""}">${number(closed ? d?.close : live.price)}</span>`}<span class="change">${change(pct)}</span>${closed && d && d.date !== commonDate ? `<span class="as-of">${d.date.slice(5).replace("-", "/")}</span>` : ""}</button>`;
+        return `<button class="quote ${sign}${!closed && stale(q, state.now) ? " stale" : (!closed && aging(q, state.now)) || extOld ? " aging" : ""}${marketBreak(state, i) ? " market-start" : ""}" data-quote="${esc(c)}" title="${esc(name && name !== c ? `${name}（${c}）` : c)} · ${closed ? (isUs(c) ? "美股最近收盤" : "正式收盤") : "來源時間"} ${esc(stamp)} · ${!closed && live.basis === "book" ? BOOK_NOTE : "價格"} ${number(closed ? d?.close : live.price)}${extended ? " · " + esc(extNote) : ""}${trend ? " · " + esc(trend.title) : ""} · 點擊查看行情"><span class="stock-name">${state.settings.showCodes || !name ? `<span class="stock-code">${esc(c)}</span>` : ""}<strong>${esc(name)}</strong></span>${trend ? `<span class="trend-slot">${trend.html}</span>` : `<span class="price${!closed && live.basis === "book" ? " book" : ""}${ext ? ` ext" data-ext="${ext.session === "pre" ? "前" : "後"}` : ""}">${number(ext ? ext.price : closed ? d?.close : live.price)}</span>`}<span class="change">${change(pct)}</span>${closed && d && d.date !== commonDate ? `<span class="as-of">${d.date.slice(5).replace("-", "/")}</span>` : ""}</button>`;
       })
       .join("") || '<div class="empty">加入第一檔自選，讓重要變化來找你。</div>'
   );

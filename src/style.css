@@ -245,6 +245,14 @@ nav .gear {
   vertical-align: 1px;
   opacity: 0.8;
 }
+/* Pre-market / after-hours: not the regular session's price, so marked like an order price. */
+.price.ext::before {
+  content: attr(data-ext);
+  font: normal 9px var(--sans, inherit);
+  margin-right: 3px;
+  vertical-align: 1px;
+  opacity: 0.8;
+}
 .change {
   font: 11px var(--mono);
   min-width: 54px;

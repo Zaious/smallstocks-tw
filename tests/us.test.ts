@@ -3,6 +3,7 @@ import {
   allClosed,
   closeDay,
   closedFor,
+  extendedFor,
   isUs,
   latestCloseDate,
   marketBreak,
@@ -64,7 +65,7 @@ const evening = {
 
 describe("US symbols", () => {
   it("are told apart from Taiwan codes", () => {
-    expect(["AAPL", "BRK-B", "QQQ"].every(isUs)).toBe(true);
+    expect(["AAPL", "BRK-B", "QQQ", "^SOX"].every(isUs)).toBe(true);
     expect(["2330", "00878", "t00", "o00"].some(isUs)).toBe(false);
   });
   it("follow their own market's session, row by row", () => {
@@ -114,5 +115,29 @@ describe("US symbols", () => {
     expect(ruleText({ ...r, symbol: "2330", threshold: 1000 })).toBe(
       "2330 · 成交價升至 1,000 元",
     );
+  });
+});
+
+describe("pre-market and after-hours", () => {
+  const ext = {
+    symbol: "AAPL",
+    session: "pre" as const,
+    price: 202,
+    at: evening.now - 60_000,
+    base: 200,
+    changePercent: 1,
+    until: evening.now + 3_600_000,
+  };
+  const shut = { ...evening, usMarketOpen: false, usExtended: { AAPL: ext } };
+  it("are shown only while the US session is shut and their window lasts", () => {
+    expect(extendedFor(shut, "AAPL")).toEqual(ext);
+    expect(
+      extendedFor({ ...shut, usMarketOpen: true }, "AAPL"),
+    ).toBeUndefined();
+    expect(extendedFor({ ...shut, now: ext.until }, "AAPL")).toBeUndefined();
+    expect(extendedFor(shut, "2330")).toBeUndefined();
+  });
+  it("never replace the close the closed view is dated by", () => {
+    expect(closeDay(shut, "AAPL")?.close).toBe(200);
   });
 });

@@ -94,6 +94,8 @@ export interface Snapshot {
   usMarketOpen?: boolean;
   usLastFetch?: number | null;
   usError?: string | null;
+  /** Pre-market / after-hours prices while the US session is shut: shown only, never alerts. */
+  usExtended?: Record<string, Extended>;
   now: number;
   revision: number;
 }
@@ -167,6 +169,31 @@ export function oldestDataAt(
     .filter((t): t is number => typeof t === "number");
   return times.length ? Math.min(...times) : null;
 }
+/** A US trade outside the regular session, compared with the last regular close. */
+export interface Extended {
+  symbol: string;
+  session: "pre" | "post";
+  price: number;
+  at: number;
+  base: number;
+  changePercent: number;
+  until: number;
+}
+export const EXTENDED_LABEL = { pre: "盤前", post: "盤後" } as const;
+/** The pre-market or after-hours price to show for a closed US row, if there is one now. */
+export function extendedFor(
+  s: Pick<
+    Snapshot,
+    "usExtended" | "now" | "demo" | "usMarketOpen" | "marketOpen"
+  >,
+  c: string,
+): Extended | undefined {
+  if (!isUs(c) || !closedFor(s, c)) return undefined;
+  const e = s.usExtended?.[c];
+  return e && s.now < e.until ? e : undefined;
+}
+/** An extended-hours trade older than ten minutes is drawn grey: thin trading, not a feed fault. */
+export const EXTENDED_AGING_MS = 10 * 60_000;
 export type PriceBasis = "trade" | "book" | "none";
 export function livePrice(q: Quote | undefined): {
   price: number | null;

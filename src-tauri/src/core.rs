@@ -73,13 +73,10 @@ pub fn symbol(s: &str) -> Option<String> {
     if s.starts_with('^') {
         return crate::us::is_index(&s).then_some(s);
     }
-    if let Some(code) = s
-        .chars()
-        .any(|c| !c.is_ascii())
-        .then(|| crate::us::index_alias(&s))
-        .flatten()
-    {
-        return Some(code);
+    if !s.is_ascii() {
+        if let Some(code) = crate::us::index_alias(&s) {
+            return Some(code);
+        }
     }
     let s = s.trim_end_matches(".TWO").trim_end_matches(".TW");
     let digits = s.chars().take_while(|c| c.is_ascii_digit()).count();
@@ -373,6 +370,10 @@ pub struct Core {
     pub recent: HashMap<String, std::collections::VecDeque<(i64, f64)>>,
     /// The US regular session the source last reported; None until the first US reply.
     pub us_session: Option<crate::us::Session>,
+    /// Pre-market start and after-hours end around that session (ms), from the same reply.
+    pub us_hours: Option<(i64, i64)>,
+    /// Pre-market and after-hours prices per symbol: display only, never quotes or alerts.
+    pub us_extended: HashMap<String, crate::us::Extended>,
     pub us_next_poll: i64,
     pub us_last_fetch: Option<i64>,
     pub us_error: Option<String>,
@@ -420,6 +421,8 @@ impl Core {
             quotes: HashMap::new(),
             recent: HashMap::new(),
             us_session: None,
+            us_hours: None,
+            us_extended: HashMap::new(),
             us_next_poll: 0,
             us_last_fetch: None,
             us_error: None,
@@ -465,8 +468,12 @@ impl Core {
         let near = self
             .us_session
             .is_some_and(|s| s.start - 10 * 60_000 <= ms && ms < s.end + 5 * 60_000);
+        let refresh = self.saved.settings.refresh_seconds as i64 * 1000;
         if near || self.us_session.is_none() {
-            self.saved.settings.refresh_seconds as i64 * 1000
+            refresh
+        } else if self.us_hours.is_some_and(|(s, e)| s <= ms && ms < e) {
+            // Pre-market and after-hours: a minute is enough for a price that is only shown.
+            refresh.max(60_000)
         } else {
             600_000
         }
@@ -532,6 +539,17 @@ impl Core {
             })
             .collect()
     }
+    /// Extended-hours prices still inside their window, while the regular session is shut.
+    fn extended_view(&self) -> HashMap<&String, &crate::us::Extended> {
+        let at = now();
+        if self.demo || self.us_open(at) {
+            return HashMap::new();
+        }
+        self.us_extended
+            .iter()
+            .filter(|(c, e)| at < e.until && self.saved.watchlist.contains(*c))
+            .collect()
+    }
     pub fn snapshot(&self) -> Value {
         let months = daily::months(now());
         let summaries: HashMap<String, Value> = self
@@ -546,7 +564,7 @@ impl Core {
             .iter()
             .map(|c| (c.clone(), self.intraday_view(c)))
             .collect();
-        json!({"watchlist":self.saved.watchlist,"settings":self.saved.settings,"privacyShortcutError":self.privacy_shortcut_error,"rules":self.saved.rules,"events":self.saved.events,"quotes":self.quotes,"demo":self.demo,"error":self.error,"lastFetch":self.last_fetch,"nextPoll":self.next_poll,"marketOpen":self.market_open(now()),"marketClosedReason":self.closed_reason(now()),"usMarketOpen":self.us_open(now()),"usSession":self.us_session.map(|s| json!({"start":s.start,"end":s.end})),"usLastFetch":self.us_last_fetch,"usError":self.us_error,"calendar":self.calendar_view(),"revision":self.revision,"now":now(),"dailySummaries":summaries,"intraday":intraday})
+        json!({"watchlist":self.saved.watchlist,"settings":self.saved.settings,"privacyShortcutError":self.privacy_shortcut_error,"rules":self.saved.rules,"events":self.saved.events,"quotes":self.quotes,"demo":self.demo,"error":self.error,"lastFetch":self.last_fetch,"nextPoll":self.next_poll,"marketOpen":self.market_open(now()),"marketClosedReason":self.closed_reason(now()),"usMarketOpen":self.us_open(now()),"usSession":self.us_session.map(|s| json!({"start":s.start,"end":s.end})),"usLastFetch":self.us_last_fetch,"usExtended":self.extended_view(),"usError":self.us_error,"calendar":self.calendar_view(),"revision":self.revision,"now":now(),"dailySummaries":summaries,"intraday":intraday})
     }
     pub fn queue_intraday(&mut self, code: &str) {
         if self.demo {
@@ -926,6 +944,18 @@ impl Core {
     pub fn ingest_us(&mut self, spark: crate::us::Spark, at: i64) -> Vec<Event> {
         if spark.session.is_some() {
             self.us_session = spark.session;
+        }
+        if spark.hours.is_some() {
+            self.us_hours = spark.hours;
+        }
+        // Every symbol in the reply: its newest extended-hours price, or none.
+        for q in &spark.quotes {
+            self.us_extended.remove(&q.symbol);
+        }
+        for e in spark.extended {
+            if self.saved.watchlist.contains(&e.symbol) {
+                self.us_extended.insert(e.symbol.clone(), e);
+            }
         }
         for s in spark.series {
             if self.saved.watchlist.contains(&s.symbol) {
@@ -2877,6 +2907,8 @@ mod tests {
             quotes: vec![us(price, at)],
             session: Some(session),
             series: vec![],
+            extended: vec![],
+            hours: None,
         };
         // Before the first US reply the session is unknown: closed, nothing is judged.
         assert!(!c.us_open(open_at));

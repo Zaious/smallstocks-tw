@@ -129,6 +129,28 @@ pub struct Spark {
     pub session: Option<Session>,
     /// The latest session's five-minute closes per symbol, for the single-row trend.
     pub series: Vec<Series>,
+    /// Pre-market or after-hours prices, for display only (never a quote, never an alert).
+    pub extended: Vec<Extended>,
+    /// Start of pre-market and end of after-hours around the reported session (ms).
+    pub hours: Option<(i64, i64)>,
+}
+
+/// A trade outside the regular session (pre-market 04:00-09:30, after-hours 16:00-20:00 New
+/// York), compared with the last regular close. Shown only, and only until its window ends.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Extended {
+    pub symbol: String,
+    /// "pre" or "post".
+    pub session: String,
+    pub price: f64,
+    /// Source time of that trade (ms).
+    pub at: i64,
+    /// The regular-session close it is compared with.
+    pub base: f64,
+    pub change_percent: f64,
+    /// When its window ends (ms); after that it is no longer shown.
+    pub until: i64,
 }
 
 pub fn spark_url(codes: &[String]) -> String {
@@ -137,6 +159,8 @@ pub fn spark_url(codes: &[String]) -> String {
         .append_pair("symbols", &codes.join(","))
         .append_pair("range", "1d")
         .append_pair("interval", "5m")
+        // Pre-market and after-hours points too, shown apart from the regular quote.
+        .append_pair("includePrePost", "true")
         // The reply may be cached for five minutes (max-age=300): without a fresh URL the app
         // was handed the same snapshot for five minutes at a time. Same trick as the MIS URL.
         .append_pair("_", &crate::core::now().to_string());
@@ -320,6 +344,8 @@ pub fn parse_spark(v: &Value, received: i64) -> Result<Spark, String> {
     let mut quotes = Vec::new();
     let mut series = Vec::new();
     let mut session = None;
+    let mut extended = Vec::new();
+    let mut hours = None;
     for r in results {
         let Some(code) = r["symbol"]
             .as_str()
@@ -335,6 +361,23 @@ pub fn parse_spark(v: &Value, received: i64) -> Result<Spark, String> {
             .as_i64()
             .or(meta["gmtoffset"].as_i64())
             .unwrap_or(-5 * 3600) as i32;
+        let window = |name: &str| {
+            let p = &meta["currentTradingPeriod"][name];
+            p["start"]
+                .as_i64()
+                .zip(p["end"].as_i64())
+                .map(|(s, e)| (s * 1000, e * 1000))
+        };
+        let (pre, post) = (window("pre"), window("post"));
+        if hours.is_none() {
+            hours = pre.zip(post).map(|((s, _), (_, e))| (s, e));
+        }
+        let outside = |t: i64| {
+            [pre, post]
+                .iter()
+                .flatten()
+                .any(|(s, e)| (*s..*e).contains(&t))
+        };
         if session.is_none() {
             if let (Some(s), Some(e)) = (regular["start"].as_i64(), regular["end"].as_i64()) {
                 session = Some(Session {
@@ -392,6 +435,30 @@ pub fn parse_spark(v: &Value, received: i64) -> Result<Spark, String> {
                 })
                 .filter(|p| p.at <= received + crate::core::CLOCK_SLACK_MS)
                 .collect();
+            // The latest trade outside the regular session, newer than the regular close.
+            let last_out = points
+                .iter()
+                .rev()
+                .find(|p| p.price.is_some() && outside(p.at) && p.at > at);
+            if let Some(p) = last_out {
+                let (side, until) = match (pre, post) {
+                    (Some((s, e)), _) if (s..e).contains(&p.at) => ("pre", e),
+                    (_, Some((_, e))) => ("post", e),
+                    _ => ("pre", p.at),
+                };
+                let ext = p.price.unwrap();
+                extended.push(Extended {
+                    symbol: code.clone(),
+                    session: side.into(),
+                    price: ext,
+                    at: p.at,
+                    base: price,
+                    change_percent: (ext / price - 1.) * 100.,
+                    until,
+                });
+            }
+            // The trend line is the regular session only.
+            let points: Vec<Point> = points.into_iter().filter(|p| !outside(p.at)).collect();
             if points.iter().filter(|p| p.price.is_some()).count() >= 2 {
                 series.push(Series {
                     symbol: code.clone(),
@@ -408,6 +475,8 @@ pub fn parse_spark(v: &Value, received: i64) -> Result<Spark, String> {
         quotes,
         session,
         series,
+        extended,
+        hours,
     })
 }
 
@@ -542,6 +611,60 @@ mod tests {
     }
 
     #[test]
+    fn pre_market_trades_are_shown_apart_and_kept_out_of_the_line() {
+        // A close at 342.01 (21:00 UTC), then the next pre-market (09:00-14:30 UTC) trades at 344.
+        let close = 1797800400; // 2026-12-20 21:00 UTC
+        let pre = 1797843600; // 2026-12-21 09:00 UTC
+        let mut m = meta("AAPL", 342.01, close);
+        m["currentTradingPeriod"] = json!({
+            "pre":{"start":pre,"end":pre+19800},
+            "regular":{"start":pre+19800,"end":pre+43200,"gmtoffset":-18000},
+            "post":{"start":pre+43200,"end":pre+57600}});
+        let v = json!({"spark":{"result":[{"symbol":"AAPL","response":[{"meta":m,
+            "timestamp":[pre+60,pre+600,pre+3000],
+            "indicators":{"quote":[{"close":[343.,null,344.]}]}}]}]}});
+        let s = parse_spark(&v, (pre + 3060) * 1000).unwrap();
+        assert_eq!(
+            s.quotes[0].price,
+            Some(342.01),
+            "the quote stays the regular close"
+        );
+        assert_eq!(s.quotes[0].source_at, close * 1000);
+        let e = &s.extended[0];
+        assert_eq!(
+            (e.session.as_str(), e.price, e.at),
+            ("pre", 344., (pre + 3000) * 1000)
+        );
+        assert!((e.change_percent - (344. / 342.01 - 1.) * 100.).abs() < 1e-9);
+        assert_eq!(e.until, (pre + 19800) * 1000);
+        assert!(
+            s.series.is_empty(),
+            "pre-market points are not the session line"
+        );
+        assert_eq!(s.hours, Some((pre * 1000, (pre + 57600) * 1000)));
+        // After-hours: a trade after the regular close of the same day.
+        let today_close = pre + 43200;
+        let mut m = meta("AAPL", 345., today_close);
+        m["currentTradingPeriod"] = json!({
+            "pre":{"start":pre,"end":pre+19800},
+            "regular":{"start":pre+19800,"end":today_close,"gmtoffset":-18000},
+            "post":{"start":today_close,"end":pre+57600}});
+        let v = json!({"spark":{"result":[{"symbol":"AAPL","response":[{"meta":m,
+            "timestamp":[today_close-600,today_close-300,today_close+600],
+            "indicators":{"quote":[{"close":[344.,345.,346.]}]}}]}]}});
+        let s = parse_spark(&v, (today_close + 700) * 1000).unwrap();
+        assert_eq!(s.extended[0].session, "post");
+        assert_eq!(
+            s.series[0].points.len(),
+            2,
+            "after-hours left out of the line"
+        );
+        // No trade outside the session: nothing extended.
+        let v = json!({"spark":{"result":[{"symbol":"AAPL","response":[{"meta":meta("AAPL",1.,close)}]}]}});
+        assert!(parse_spark(&v, close * 1000).unwrap().extended.is_empty());
+    }
+
+    #[test]
     fn an_index_is_named_in_chinese() {
         let at = 1794603600;
         let v = json!({"spark":{"result":[
@@ -593,7 +716,12 @@ mod tests {
         let codes: Vec<String> = ["AAPL", "^SOX", "^IXIC", "^GSPC", "^DJI"]
             .map(String::from)
             .to_vec();
-        let v: Value = client.get(spark_url(&codes)).send().unwrap().json().unwrap();
+        let v: Value = client
+            .get(spark_url(&codes))
+            .send()
+            .unwrap()
+            .json()
+            .unwrap();
         let s = parse_spark(&v, crate::core::now()).unwrap();
         for q in &s.quotes {
             println!("{} {} {:?}", q.symbol, q.name, q.price);

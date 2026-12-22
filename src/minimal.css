@@ -326,6 +326,7 @@ body[data-skin="small"][data-page="watch"][data-density="minimal"] .shell {
 }
 .detail-date,
 .detail-status,
+.detail-ext,
 .detail-source {
   font-size: 10px;
   color: var(--detail-muted);
