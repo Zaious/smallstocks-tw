@@ -17,7 +17,7 @@ Independent desktop watchlist for Taiwan stocks on Windows and macOS, with price
 
 SmallStocks TW keeps a few Taiwan stocks, ETFs or market indices in a corner of your screen while you work on something else. Keep the numbers, switch to a tiny trend line, or show just a name and a triangular piece. When a price or percentage crosses a threshold you set, a strip or card appears in the corner without taking keyboard focus, and you go back to what you were doing. It watches and tells you: it does not place orders, and the free TWSE source it reads refreshes a stock about every one to two minutes, so it is not a tick-by-tick feed.
 
-> **Status: 0.1.16 · Windows x64 and macOS · the Mac build was run only briefly, on one Intel Mac.**
+> **Status: 0.1.17 · Windows x64 and macOS · the Mac build was run only briefly, on one Intel Mac.**
 
 Free · no account or API key · no analytics in the app · Apache-2.0 (see [Privacy](#privacy) and [Licence](#licence))
 
@@ -103,17 +103,17 @@ From the [latest release](https://github.com/Zaious/smallstocks-tw/releases/late
 
 |                                 | File                                    | Notes                                                                                    |
 | ------------------------------- | --------------------------------------- | ---------------------------------------------------------------------------------------- |
-| Windows x64, installer          | `SmallStocks.TW_0.1.16_x64-setup.exe`   | Installs for your user only: no administrator rights.                                    |
-| Windows x64, portable           | `SmallStocks-TW-0.1.16-windows-x64.zip` | Nothing to install. Unzip and run `smallstocks-tw.exe`; `Demo.cmd` starts the demo mode. |
-| macOS (Intel and Apple Silicon) | `SmallStocks.TW_0.1.16_universal.dmg`   | Drag to Applications. Signed and notarised by Apple. Run only briefly, on one Intel Mac. |
+| Windows x64, installer          | `SmallStocks.TW_0.1.17_x64-setup.exe`   | Installs for your user only: no administrator rights.                                    |
+| Windows x64, portable           | `SmallStocks-TW-0.1.17-windows-x64.zip` | Nothing to install. Unzip and run `smallstocks-tw.exe`; `Demo.cmd` starts the demo mode. |
+| macOS (Intel and Apple Silicon) | `SmallStocks.TW_0.1.17_universal.dmg`   | Drag to Applications. Signed and notarised by Apple. Run only briefly, on one Intel Mac. |
 
 > [!WARNING]
 > **"Windows protected your PC"?** SmallStocks TW is not code-signed, so Windows shows a warning. Click **More info**, then **Run anyway**. For the portable zip you can also right-click the downloaded zip, open **Properties** and tick **Unblock** before you unzip it.
 
-**Check the file.** Every file's SHA-256 is listed in `SHA256SUMS-0.1.16.txt` on the release page, and GitHub shows one next to each file. Compare it with:
+**Check the file.** Every file's SHA-256 is listed in `SHA256SUMS-0.1.17.txt` on the release page, and GitHub shows one next to each file. Compare it with:
 
 ```powershell
-Get-FileHash .\SmallStocks.TW_0.1.16_x64-setup.exe -Algorithm SHA256
+Get-FileHash .\SmallStocks.TW_0.1.17_x64-setup.exe -Algorithm SHA256
 ```
 
 This guards against a damaged download, not against a tampered release page.
