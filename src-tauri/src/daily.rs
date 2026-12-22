@@ -193,6 +193,9 @@ pub fn fetch(
     if symbol(code).is_none() || !valid_month(month) {
         return Err("無效的標的或月份".into());
     }
+    if crate::core::is_us(code) {
+        return crate::us::fetch_daily(client, code, month);
+    }
     let read = |url: &str, params: &[(&str, String)]| -> Result<Value, String> {
         client
             .get(url)

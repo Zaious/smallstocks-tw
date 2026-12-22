@@ -40,10 +40,11 @@ export function trendCell(
   s: Snapshot,
   code: string,
 ): { html: string; title: string } {
-  if (closedFor(s, code) && !isUs(code)) {
-    const v = s.dailySummaries[code];
-    const days = v?.days ?? [];
-    const title = `最近 ${days.length} 個交易日收盤走勢（未還原價格）${days.length ? ` · ${days[0]!.date} 至 ${days.at(-1)!.date}` : ""}`;
+  const closedDays = s.dailySummaries[code]?.days ?? [];
+  // A closed US row shows its recent days too, once there are two; until then, its last session.
+  if (closedFor(s, code) && (!isUs(code) || closedDays.length >= 2)) {
+    const days = closedDays;
+    const title = `最近 ${days.length} 個交易日收盤走勢（${isUs(code) ? "依分割調整，未含股息" : "未還原價格"}）${days.length ? ` · ${days[0]!.date} 至 ${days.at(-1)!.date}` : ""}`;
     return {
       html: line(
         days.map((d, i) => ({ at: i, price: d.close })),

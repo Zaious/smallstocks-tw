@@ -697,12 +697,12 @@ impl Core {
                     }
                 }
             }
-            if !self.market_open(now()) || self.demo {
-                let months = daily::months(now());
-                for c in self.saved.watchlist.clone() {
-                    if is_us(&c) {
-                        continue;
-                    }
+            // Daily rows for the closed view, each market on its own session.
+            let tw_closed = !self.market_open(now()) || self.demo;
+            let us_closed = !self.us_open(now()) || self.demo;
+            let months = daily::months(now());
+            for c in self.saved.watchlist.clone() {
+                if if is_us(&c) { us_closed } else { tw_closed } {
                     for m in &months {
                         self.queue_daily(&c, m)
                     }
@@ -728,10 +728,7 @@ impl Core {
             let code = args["symbol"]
                 .as_str()
                 .and_then(symbol)
-                .ok_or("需要台股代號")?;
-            if is_us(&code) {
-                return Err("美股暫不提供日線歷史".into());
-            }
+                .ok_or("需要股票代號")?;
             let month = args["month"].as_str().ok_or("需要 YYYY-MM 月份")?;
             if !daily::valid_month(month) {
                 return Err("月份需介於 2000-01 與本月之間".into());

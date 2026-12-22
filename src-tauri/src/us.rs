@@ -185,6 +185,126 @@ fn num(v: &Value) -> Option<f64> {
     v.as_f64().filter(|n| n.is_finite() && *n > 0.)
 }
 
+/// Daily bars of one month (`YYYY-MM`), padded by a day on each side for time zones; `parse_daily`
+/// keeps the month's own New York dates.
+pub fn daily_url(code: &str, month: &str) -> Option<String> {
+    use chrono::{Datelike, NaiveDate};
+    let first = NaiveDate::parse_from_str(&format!("{month}-01"), "%Y-%m-%d").ok()?;
+    let next = if first.month() == 12 {
+        NaiveDate::from_ymd_opt(first.year() + 1, 1, 1)?
+    } else {
+        NaiveDate::from_ymd_opt(first.year(), first.month() + 1, 1)?
+    };
+    let secs = |d: NaiveDate| d.and_hms_opt(0, 0, 0).map(|t| t.and_utc().timestamp());
+    let mut url = reqwest::Url::parse(&format!(
+        "https://query1.finance.yahoo.com/v8/finance/chart/{code}"
+    ))
+    .ok()?;
+    url.query_pairs_mut()
+        .append_pair("period1", &(secs(first)? - 86_400).to_string())
+        .append_pair("period2", &(secs(next)? + 86_400).to_string())
+        .append_pair("interval", "1d");
+    Some(url.into())
+}
+
+/// One month of daily bars from Yahoo's chart reply. A bar for a session that has not ended yet
+/// is left out (it is still moving), as is any bar with a missing or inconsistent price. Prices
+/// are as Yahoo gives them: adjusted for splits, not for dividends.
+pub fn parse_daily(
+    v: &Value,
+    code: &str,
+    month: &str,
+    at: i64,
+) -> Result<crate::daily::Series, String> {
+    let r = &v["chart"]["result"][0];
+    if r.is_null() {
+        return Err(v["chart"]["error"]["description"]
+            .as_str()
+            .map(|e| format!("美股日線無法讀取：{e}"))
+            .unwrap_or_else(|| "美股日線格式不符".into()));
+    }
+    let meta = &r["meta"];
+    let offset = meta["gmtoffset"].as_i64().unwrap_or(-5 * 3600) as i32;
+    let regular = &meta["currentTradingPeriod"]["regular"];
+    // The session that is running or next: its bar is not final until it ends.
+    let unfinished = regular["start"]
+        .as_i64()
+        .zip(regular["end"].as_i64())
+        .filter(|(_, end)| at < end * 1000)
+        .map(|(start, _)| exchange_day(start * 1000, offset));
+    let stamps = r["timestamp"].as_array().ok_or("美股日線缺日期")?;
+    let q = &r["indicators"]["quote"][0];
+    let col = |name: &str, i: usize| num(&q[name][i]);
+    let mut previous = num(&meta["chartPreviousClose"]);
+    let mut days = Vec::new();
+    for (i, t) in stamps.iter().enumerate() {
+        let Some(ms) = t.as_i64().and_then(|t| t.checked_mul(1000)) else {
+            continue;
+        };
+        let day = exchange_day(ms, offset);
+        let (Some(open), Some(high), Some(low), Some(close)) = (
+            col("open", i),
+            col("high", i),
+            col("low", i),
+            col("close", i),
+        ) else {
+            continue;
+        };
+        if Some(&day) == unfinished.as_ref() || ms > at {
+            continue;
+        }
+        let in_month = format!("{}-{}", &day[..4], &day[4..6]) == month;
+        if !in_month {
+            // A padding day before the month still gives the first day its change.
+            if day.as_str() < format!("{}01", month.replace('-', "")).as_str() {
+                previous = Some(close);
+            }
+            continue;
+        }
+        if low > high || close < low || close > high || open < low || open > high {
+            continue;
+        }
+        let change = previous.map(|p| close - p);
+        days.push(crate::daily::Day {
+            date: format!("{}-{}-{}", &day[..4], &day[4..6], &day[6..]),
+            open,
+            high,
+            low,
+            close,
+            change,
+            change_percent: previous.map(|p| (close / p - 1.) * 100.),
+            volume: q["volume"][i]
+                .as_f64()
+                .filter(|n| n.is_finite() && *n >= 0.),
+            volume_unit: "股".into(),
+        });
+        previous = Some(close);
+    }
+    days.dedup_by(|a, b| a.date == b.date);
+    Ok(crate::daily::Series {
+        symbol: code.into(),
+        month: month.into(),
+        source: SOURCE.into(),
+        fetched_at: at,
+        days,
+    })
+}
+
+pub fn fetch_daily(
+    client: &reqwest::blocking::Client,
+    code: &str,
+    month: &str,
+) -> Result<crate::daily::Series, String> {
+    let url = daily_url(code, month).ok_or("無效的月份")?;
+    let v: Value = client
+        .get(url)
+        .send()
+        .and_then(|r| r.error_for_status())
+        .and_then(|r| r.json())
+        .map_err(|e| format!("美股日線無法讀取：{e}"))?;
+    parse_daily(&v, code, month, crate::core::now())
+}
+
 fn exchange_day(ms: i64, offset: i32) -> String {
     use chrono::TimeZone;
     chrono::FixedOffset::east_opt(offset)
@@ -368,6 +488,60 @@ mod tests {
     }
 
     #[test]
+    fn daily_bars_keep_their_month_and_wait_for_the_session_to_end() {
+        // Bars stamped 09:30 New York (14:30 UTC): Fri 2026-10-30, Mon 11-02, Tue 11-03, and
+        // Wed 11-04 whose session (14:30-21:00 UTC) is still running at `at`.
+        let bar = |d: u32| {
+            chrono::NaiveDate::from_ymd_opt(2026, if d > 20 { 10 } else { 11 }, d)
+                .unwrap()
+                .and_hms_opt(14, 30, 0)
+                .unwrap()
+                .and_utc()
+                .timestamp()
+        };
+        let wed = bar(4);
+        let at = (wed + 3 * 3600) * 1000;
+        let v = json!({"chart":{"result":[{
+            "meta":{"gmtoffset":-18000,"chartPreviousClose":90.0,
+                "currentTradingPeriod":{"regular":{"start":wed,"end":wed+23400,"gmtoffset":-18000}}},
+            "timestamp":[bar(30),bar(2),bar(3),wed],
+            "indicators":{"quote":[{
+                "open":[99.,100.,101.,103.],"high":[101.,102.,104.,105.],"low":[98.,99.,100.,102.],
+                "close":[100.,101.,103.,104.],"volume":[5,6,7,8]}]}}],"error":null}});
+        let s = parse_daily(&v, "AAPL", "2026-11", at).unwrap();
+        let dates: Vec<&str> = s.days.iter().map(|d| d.date.as_str()).collect();
+        assert_eq!(
+            dates,
+            ["2026-11-02", "2026-11-03"],
+            "October and the running session left out"
+        );
+        assert!(
+            (s.days[0].change_percent.unwrap() - 1.).abs() < 1e-9,
+            "from the October close"
+        );
+        assert_eq!(s.days[1].volume, Some(7.));
+        assert_eq!(s.days[1].volume_unit, "股");
+        assert_eq!(s.source, SOURCE);
+        // After the session ends, Wednesday counts.
+        let later = parse_daily(&v, "AAPL", "2026-11", (wed + 23400 + 60) * 1000).unwrap();
+        assert_eq!(later.days.len(), 3);
+        assert!(parse_daily(
+            &json!({"chart":{"result":null,"error":{"description":"No data found"}}}),
+            "AAPL",
+            "2026-11",
+            at
+        )
+        .unwrap_err()
+        .contains("No data found"));
+        let url = daily_url("^SOX", "2026-12").unwrap();
+        assert!(
+            url.contains("chart/%5ESOX") || url.contains("chart/^SOX"),
+            "{url}"
+        );
+        assert!(url.contains("interval=1d"));
+    }
+
+    #[test]
     fn an_index_is_named_in_chinese() {
         let at = 1794603600;
         let v = json!({"spark":{"result":[
@@ -389,5 +563,41 @@ mod tests {
         let got = parse_search(&v);
         let codes: Vec<&str> = got.iter().map(|(c, _)| c.as_str()).collect();
         assert_eq!(codes, ["AAPL", "QQQ", "BRK-B"]);
+    }
+
+    /// Reads the real source (network), with the app's own User-Agent. Run by hand:
+    ///   cargo test --lib us_live -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn us_live_daily_bars_and_index_quotes() {
+        let client = reqwest::blocking::Client::builder()
+            .timeout(std::time::Duration::from_secs(20))
+            .user_agent(concat!("SmallStocks-TW/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .unwrap();
+        let month = crate::daily::months(crate::core::now());
+        for code in ["AAPL", "^SOX"] {
+            for m in &month {
+                let s = fetch_daily(&client, code, m).unwrap();
+                let last = s.days.last().unwrap();
+                println!(
+                    "{code} {m}: {} days, last {} close {} ({:+.2}%)",
+                    s.days.len(),
+                    last.date,
+                    last.close,
+                    last.change_percent.unwrap_or(f64::NAN)
+                );
+                assert!(s.days.iter().all(|d| d.date.starts_with(m.as_str())));
+            }
+        }
+        let codes: Vec<String> = ["AAPL", "^SOX", "^IXIC", "^GSPC", "^DJI"]
+            .map(String::from)
+            .to_vec();
+        let v: Value = client.get(spark_url(&codes)).send().unwrap().json().unwrap();
+        let s = parse_spark(&v, crate::core::now()).unwrap();
+        for q in &s.quotes {
+            println!("{} {} {:?}", q.symbol, q.name, q.price);
+        }
+        assert_eq!(s.quotes.len(), 5);
     }
 }

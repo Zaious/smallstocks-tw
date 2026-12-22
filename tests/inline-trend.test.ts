@@ -47,3 +47,37 @@ it("uses daily history when closed, never presenting a minute cache as daily dat
   expect(v.title).toContain("交易日收盤");
   expect(v.html).toContain('viewBox="0 0 104 16"');
 });
+it("a closed US row shows its recent days, or its last session until two days are in", () => {
+  const state = (days: { date: string; close: number }[]) =>
+    ({
+      marketOpen: true,
+      usMarketOpen: false,
+      demo: false,
+      now: 0,
+      dailySummaries: { AAPL: { days } },
+      intraday: {
+        AAPL: {
+          series: {
+            source: "Yahoo",
+            date: "20261221",
+            partial: false,
+            fetchedAt: 0,
+            points: [
+              { at: 0, price: 340 },
+              { at: 300000, price: 342 },
+            ],
+          },
+        },
+      },
+    }) as unknown as Snapshot;
+  const daily = trendCell(
+    state([
+      { date: "2026-12-18", close: 338 },
+      { date: "2026-12-21", close: 342 },
+    ]),
+    "AAPL",
+  );
+  expect(daily.title).toContain("依分割調整，未含股息");
+  const session = trendCell(state([]), "AAPL");
+  expect(session.title).toContain("美東 12/21");
+});
